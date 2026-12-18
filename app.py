@@ -1,10 +1,15 @@
-from flask import Flask, request, jsonify, render_template_string, redirect, session, Response, has_request_context
+from flask import Flask, request, jsonify, render_template_string, redirect, session, Response, has_request_context, send_from_directory
 import sqlite3
 import csv
 import io
 import hashlib
 import hmac
 import os
+import re
+import secrets
+import tempfile
+import threading
+import time
 from datetime import datetime, timedelta
 from functools import wraps
 
@@ -12,7 +17,28 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET", "GaziMediaPanelSecret2026")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "licenses.db")
+
+# ── Veritabanı konumu ─────────────────────────────────────────────────────────
+# Railway'de uygulama klasörü her yayınlamada sıfırlanır. Lisansların kaybolmaması için
+# veritabanı kalıcı bir Volume'da tutulmalıdır:
+#   - Railway'de servise bir Volume ekleyin (ör. mount path: /data)  -> otomatik algılanır
+#   - ya da DB_PATH ortam değişkenine tam dosya yolunu yazın.
+_ON_RAILWAY = any(k.startswith("RAILWAY_") for k in os.environ)
+_VOL = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+_ENV_DB = os.environ.get("DB_PATH", "").strip()
+if _ENV_DB:
+    DB_PATH = _ENV_DB
+elif _VOL:
+    DB_PATH = os.path.join(_VOL, "licenses.db")
+else:
+    DB_PATH = os.path.join(BASE_DIR, "licenses.db")
+os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
+DB_PERSISTENT = bool(_ENV_DB or _VOL)
+DB_WARN = ""
+if _ON_RAILWAY and not DB_PERSISTENT:
+    DB_WARN = ("DİKKAT: Veritabanı kalıcı bir Volume'da değil. Bir sonraki yayınlamada (deploy) TÜM LİSANSLAR SİLİNİR. "
+               "Railway'de bu servise bir Volume ekleyin (ör. /data) ve yeniden yayınlayın.")
+BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "backups")
 
 
 def get_db():
@@ -97,6 +123,29 @@ def init_db():
             conn.commit()
         except Exception:
             pass
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS products (
+            slug TEXT PRIMARY KEY,
+            prefix TEXT UNIQUE NOT NULL,
+            label TEXT NOT NULL,
+            secret TEXT NOT NULL,
+            color TEXT DEFAULT '#475467',
+            emoji TEXT DEFAULT '',
+            badge TEXT DEFAULT '',
+            api_alias TEXT DEFAULT '',
+            sort_order INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    # Varsayılan ürünler yalnızca ilk kurulumda bir kez eklenir; sonrasında ürünler panelden yönetilir.
+    if not conn.execute("SELECT value FROM admin_settings WHERE key='products_seeded'").fetchone():
+        for i, (slug, prefix, key, label, color, badge, alias, emoji) in enumerate(_DEFAULT_PRODUCTS):
+            conn.execute(
+                "INSERT OR IGNORE INTO products (slug,prefix,label,secret,color,emoji,badge,api_alias,sort_order) VALUES (?,?,?,?,?,?,?,?,?)",
+                (slug, prefix, label, bytes(key).decode("utf-8"), color, emoji, badge, alias, i),
+            )
+        conn.execute("INSERT OR REPLACE INTO admin_settings VALUES ('products_seeded','1')")
+        conn.commit()
     existing = conn.execute("SELECT value FROM admin_settings WHERE key='admin_pass_hash'").fetchone()
     if not existing:
         h = hashlib.sha256("GaziMedia2026!".encode()).hexdigest()
@@ -105,8 +154,6 @@ def init_db():
     conn.commit()
     conn.close()
 
-
-init_db()
 
 # ── İmzalama anahtarları ──────────────────────────────────────────────────────
 _K_HR = [
@@ -155,17 +202,38 @@ _K_ETNMS = [
     97,83,101,99,114,101,116,75,101,121
 ]
 
-PRODUCTS = {
-    "gazi-hr":        {"prefix":"GMHR",  "key":_K_HR,    "label":"Gazi HR",          "color":"#3b82f6","emoji":"👥"},
-    "autoservis-crm": {"prefix":"ASC",   "key":_K_ASC,   "label":"AutoServis CRM",   "color":"#f97316","emoji":"🔧"},
-    "fiyat-teklifi":  {"prefix":"FTK",   "key":_K_FT,    "label":"Fiyat Teklifi",    "color":"#10b981","emoji":"📊"},
-    "eta-analitik":   {"prefix":"ETADK", "key":_K_ETA,   "label":"ETA Analitik ERP", "color":"#8b5cf6","emoji":"🚢"},
-    "kkdik":          {"prefix":"KKDIK", "key":_K_KKDIK, "label":"KKDİK Suite",      "color":"#06b6d4","emoji":"⚗️"},
-    "etanom-teklif":  {"prefix":"ETNTK", "key":_K_ETNTK, "label":"Etanom Teklif",   "color":"#f59e0b","emoji":"📄"},
-    "etanom-fatura":  {"prefix":"ETNFT", "key":_K_ETNFT, "label":"Etanom Fatura (İhracat)", "color":"#dc2626","emoji":"🧾"},
-    "etanom-tedarik": {"prefix":"ETNTD", "key":_K_ETNTD, "label":"Etanom Tedarik",  "color":"#0284c7","emoji":"🛒"},
-    "etanom-maliyet": {"prefix":"ETNMS", "key":_K_ETNMS, "label":"Etanom Maliyet",  "color":"#0d9488","emoji":"📈"},
-}
+# İlk kurulumda otomatik eklenen ürünler: (kod, önek, imza anahtarı, ad, renk, rozet, eski API takma adı, emoji)
+_DEFAULT_PRODUCTS = [
+    ("gazi-hr",        "GMHR",  _K_HR,    "Gazi HR",                "#3b82f6", "HR", "hr",         "👥"),
+    ("autoservis-crm", "ASC",   _K_ASC,   "AutoServis CRM",         "#f97316", "AS", "autoservis", "🔧"),
+    ("fiyat-teklifi",  "FTK",   _K_FT,    "Fiyat Teklifi",          "#10b981", "FT", "",           "📊"),
+    ("eta-analitik",   "ETADK", _K_ETA,   "ETA Analitik ERP",       "#8b5cf6", "EA", "eta",        "🚢"),
+    ("kkdik",          "KKDIK", _K_KKDIK, "KKDİK Suite",            "#06b6d4", "KK", "",           "⚗️"),
+    ("etanom-teklif",  "ETNTK", _K_ETNTK, "Etanom Teklif",          "#f59e0b", "ET", "",           "📄"),
+    ("etanom-fatura",  "ETNFT", _K_ETNFT, "Etanom Fatura (İhracat)","#dc2626", "EF", "",           "🧾"),
+    ("etanom-tedarik", "ETNTD", _K_ETNTD, "Etanom Tedarik",         "#0284c7", "ED", "",           "🛒"),
+    ("etanom-maliyet", "ETNMS", _K_ETNMS, "Etanom Maliyet",         "#0d9488", "EM", "",           "📈"),
+]
+
+# Çalışma anındaki ürün listesi: veritabanındaki 'products' tablosundan yüklenir.
+PRODUCTS = {}
+
+
+def _load_products():
+    conn = get_db()
+    rows = conn.execute("SELECT * FROM products ORDER BY sort_order, rowid").fetchall()
+    conn.close()
+    PRODUCTS.clear()
+    for r in rows:
+        PRODUCTS[r["slug"]] = {
+            "prefix": r["prefix"], "key": (r["secret"] or "").encode("utf-8"), "label": r["label"],
+            "color": r["color"] or "#475467", "emoji": r["emoji"] or "",
+            "badge": (r["badge"] or r["label"][:2]).upper(), "alias": r["api_alias"] or "",
+        }
+
+
+init_db()
+_load_products()
 
 
 def _sign(key_bytes, data: str) -> str:
@@ -184,7 +252,7 @@ def _to_base36(num: int) -> str:
 
 
 def gen_key(hw_id: str, expires_at: str, product: str = "gazi-hr") -> str:
-    cfg = PRODUCTS.get(product, PRODUCTS["gazi-hr"])
+    cfg = PRODUCTS.get(product) or next(iter(PRODUCTS.values()))
     hw_hash = hashlib.sha256(hw_id.encode()).hexdigest()[:6].upper()
     ts = int(datetime.fromisoformat(expires_at).timestamp())
     r = _to_base36(ts)
@@ -365,21 +433,14 @@ def change_password():
 def _sidebar_stats(conn):
     now = datetime.now().isoformat()
     soon = (datetime.now() + timedelta(days=30)).isoformat()
+    by = {r[0]: r[1] for r in conn.execute("SELECT product, COUNT(*) FROM licenses GROUP BY product").fetchall()}
     return {
-        "total":         conn.execute("SELECT COUNT(*) FROM licenses").fetchone()[0],
-        "active":        conn.execute("SELECT COUNT(*) FROM licenses WHERE is_revoked=0 AND expires_at>?", (now,)).fetchone()[0],
-        "expired":       conn.execute("SELECT COUNT(*) FROM licenses WHERE expires_at<? AND is_revoked=0", (now,)).fetchone()[0],
-        "revoked":       conn.execute("SELECT COUNT(*) FROM licenses WHERE is_revoked=1").fetchone()[0],
-        "expiring":      conn.execute("SELECT COUNT(*) FROM licenses WHERE is_revoked=0 AND expires_at>? AND expires_at<?", (now, soon)).fetchone()[0],
-        "hr_count":      conn.execute("SELECT COUNT(*) FROM licenses WHERE product='gazi-hr'").fetchone()[0],
-        "asc_count":     conn.execute("SELECT COUNT(*) FROM licenses WHERE product='autoservis-crm'").fetchone()[0],
-        "ft_count":      conn.execute("SELECT COUNT(*) FROM licenses WHERE product='fiyat-teklifi'").fetchone()[0],
-        "eta_count":     conn.execute("SELECT COUNT(*) FROM licenses WHERE product='eta-analitik'").fetchone()[0],
-        "kkdik_count":   conn.execute("SELECT COUNT(*) FROM licenses WHERE product='kkdik'").fetchone()[0],
-        "etanom_count":  conn.execute("SELECT COUNT(*) FROM licenses WHERE product='etanom-teklif'").fetchone()[0],
-        "fatura_count":  conn.execute("SELECT COUNT(*) FROM licenses WHERE product='etanom-fatura'").fetchone()[0],
-        "tedarik_count": conn.execute("SELECT COUNT(*) FROM licenses WHERE product='etanom-tedarik'").fetchone()[0],
-        "maliyet_count": conn.execute("SELECT COUNT(*) FROM licenses WHERE product='etanom-maliyet'").fetchone()[0],
+        "total":    conn.execute("SELECT COUNT(*) FROM licenses").fetchone()[0],
+        "active":   conn.execute("SELECT COUNT(*) FROM licenses WHERE is_revoked=0 AND expires_at>?", (now,)).fetchone()[0],
+        "expired":  conn.execute("SELECT COUNT(*) FROM licenses WHERE expires_at<? AND is_revoked=0", (now,)).fetchone()[0],
+        "revoked":  conn.execute("SELECT COUNT(*) FROM licenses WHERE is_revoked=1").fetchone()[0],
+        "expiring": conn.execute("SELECT COUNT(*) FROM licenses WHERE is_revoked=0 AND expires_at>? AND expires_at<?", (now, soon)).fetchone()[0],
+        "by": by,
     }
 
 
@@ -455,6 +516,7 @@ def audit_log_page():
         pages=pages,
         per_page=per_page,
         products=PRODUCTS,
+        prod_filter=None,
     )
 
 
@@ -550,7 +612,7 @@ def licenses_export():
     ])
     now_iso = datetime.now().isoformat()
     for r in rows:
-        product_label = PRODUCTS.get(r["product"] or "gazi-hr", PRODUCTS["gazi-hr"])["label"]
+        product_label = PRODUCTS.get(r["product"] or "gazi-hr", {"label": r["product"] or "-"})["label"]
         if r["is_revoked"]:
             status_text = "İptal"
         elif (r["expires_at"] or "") <= now_iso:
@@ -597,22 +659,7 @@ def index():
         ).fetchall()
     now  = datetime.now().isoformat()
     soon = (datetime.now() + timedelta(days=30)).isoformat()
-    stats = {
-        "total":         conn.execute("SELECT COUNT(*) FROM licenses").fetchone()[0],
-        "active":        conn.execute("SELECT COUNT(*) FROM licenses WHERE is_revoked=0 AND expires_at>?", (now,)).fetchone()[0],
-        "expired":       conn.execute("SELECT COUNT(*) FROM licenses WHERE expires_at<? AND is_revoked=0", (now,)).fetchone()[0],
-        "revoked":       conn.execute("SELECT COUNT(*) FROM licenses WHERE is_revoked=1").fetchone()[0],
-        "expiring":      conn.execute("SELECT COUNT(*) FROM licenses WHERE is_revoked=0 AND expires_at>? AND expires_at<?", (now,soon)).fetchone()[0],
-        "hr_count":      conn.execute("SELECT COUNT(*) FROM licenses WHERE product='gazi-hr'").fetchone()[0],
-        "asc_count":     conn.execute("SELECT COUNT(*) FROM licenses WHERE product='autoservis-crm'").fetchone()[0],
-        "ft_count":      conn.execute("SELECT COUNT(*) FROM licenses WHERE product='fiyat-teklifi'").fetchone()[0],
-        "eta_count":     conn.execute("SELECT COUNT(*) FROM licenses WHERE product='eta-analitik'").fetchone()[0],
-        "kkdik_count":   conn.execute("SELECT COUNT(*) FROM licenses WHERE product='kkdik'").fetchone()[0],
-        "etanom_count":  conn.execute("SELECT COUNT(*) FROM licenses WHERE product='etanom-teklif'").fetchone()[0],
-        "fatura_count":  conn.execute("SELECT COUNT(*) FROM licenses WHERE product='etanom-fatura'").fetchone()[0],
-        "tedarik_count": conn.execute("SELECT COUNT(*) FROM licenses WHERE product='etanom-tedarik'").fetchone()[0],
-        "maliyet_count": conn.execute("SELECT COUNT(*) FROM licenses WHERE product='etanom-maliyet'").fetchone()[0],
-    }
+    stats = _sidebar_stats(conn)
     logs = conn.execute("SELECT * FROM audit_log ORDER BY created_at DESC, id DESC LIMIT 25").fetchall()
     conn.close()
     # Seçili ürüne göre (görüntüleme amaçlı) sayfa-bazlı istatistikler — mevcut 'stats' hesaplamasına dokunmadan,
@@ -640,7 +687,7 @@ def create():
     package  = request.form.get("package","enterprise").strip()
     product  = request.form.get("product","gazi-hr").strip()
     if product not in PRODUCTS:
-        product = "gazi-hr"
+        return "Geçersiz ürün", 400
     if not hw_id:
         return "Donanım ID gerekli", 400
     expires = (datetime.now() + timedelta(days=days)).isoformat()
@@ -797,63 +844,26 @@ def delete(lid):
 
 
 # ── API Endpoints ─────────────────────────────────────────────────────────────
-@app.route("/api/hr-license", methods=["POST"])
-def verify_hr():
+def _product_from_api_slug(slug):
+    slug = (slug or "").strip().lower()
+    for k, p in PRODUCTS.items():
+        if p.get("alias") and p["alias"] == slug:
+            return k
+    return slug if slug in PRODUCTS else None
+
+
+@app.route("/api/<slug>-license", methods=["POST"])
+def verify_api(slug):
+    """Tüm ürünlerin doğrulama adresi: /api/<ürün-kodu>-license (eski adresler de aynen çalışır)."""
+    product = _product_from_api_slug(slug)
     d = request.get_json(silent=True) or {}
-    _, result = _verify_core(d.get("license_key","").strip().upper(), d.get("hw_id","").strip(), "gazi-hr")
+    _, result = _verify_core(d.get("license_key", "").strip().upper(), d.get("hw_id", "").strip(), product or "")
     return jsonify(result)
 
-@app.route("/api/autoservis-license", methods=["POST"])
-def verify_autoservis():
-    d = request.get_json(silent=True) or {}
-    _, result = _verify_core(d.get("license_key","").strip().upper(), d.get("hw_id","").strip(), "autoservis-crm")
-    return jsonify(result)
-
-@app.route("/api/fiyat-teklifi-license", methods=["POST"])
-def verify_fiyat_teklifi():
-    d = request.get_json(silent=True) or {}
-    _, result = _verify_core(d.get("license_key","").strip().upper(), d.get("hw_id","").strip(), "fiyat-teklifi")
-    return jsonify(result)
-
-@app.route("/api/eta-license", methods=["POST"])
-def verify_eta():
-    d = request.get_json(silent=True) or {}
-    _, result = _verify_core(d.get("license_key","").strip().upper(), d.get("hw_id","").strip(), "eta-analitik")
-    return jsonify(result)
-
-@app.route("/api/kkdik-license", methods=["POST"])
-def verify_kkdik():
-    d = request.get_json(silent=True) or {}
-    _, result = _verify_core(d.get("license_key","").strip().upper(), d.get("hw_id","").strip(), "kkdik")
-    return jsonify(result)
-
-@app.route("/api/etanom-teklif-license", methods=["POST"])
-def verify_etanom():
-    d = request.get_json(silent=True) or {}
-    _, result = _verify_core(d.get("license_key","").strip().upper(), d.get("hw_id","").strip(), "etanom-teklif")
-    return jsonify(result)
-
-@app.route("/api/etanom-fatura-license", methods=["POST"])
-def verify_etanom_fatura():
-    d = request.get_json(silent=True) or {}
-    _, result = _verify_core(d.get("license_key","").strip().upper(), d.get("hw_id","").strip(), "etanom-fatura")
-    return jsonify(result)
-
-@app.route("/api/etanom-tedarik-license", methods=["POST"])
-def verify_etanom_tedarik():
-    d = request.get_json(silent=True) or {}
-    _, result = _verify_core(d.get("license_key","").strip().upper(), d.get("hw_id","").strip(), "etanom-tedarik")
-    return jsonify(result)
-
-@app.route("/api/etanom-maliyet-license", methods=["POST"])
-def verify_etanom_maliyet():
-    d = request.get_json(silent=True) or {}
-    _, result = _verify_core(d.get("license_key","").strip().upper(), d.get("hw_id","").strip(), "etanom-maliyet")
-    return jsonify(result)
 
 @app.route("/health")
 def health():
-    return jsonify({"ok": True, "service": "license-panel"})
+    return jsonify({"ok": True, "service": "license-panel", "db_persistent": DB_PERSISTENT})
 
 
 
@@ -1409,6 +1419,7 @@ td.col-cust{max-width:190px}
 @media(max-width:1280px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.actions-row{flex-wrap:wrap}}
 @media(max-width:980px){.sidebar{display:none}.main{padding:20px}}
 @media(max-width:740px){.main{padding:16px}.topbar{padding:18px}.stats{grid-template-columns:minmax(0,1fr)}.form-grid{grid-template-columns:minmax(0,1fr)}.search{min-width:100%}.toolbar{align-items:stretch}.filter-tabs{width:100%}.ftab{flex:1}.actions{flex-direction:column}.actions .btn{width:100%}}
+.notice{padding:12px 16px;border-radius:12px;margin-bottom:16px;font-size:13px;font-weight:800;line-height:1.5}.notice.ok{background:#ecfdf3;border:1px solid #abefc6;color:#067647}.notice.er{background:#fff1f0;border:1px solid #fecdca;color:#b42318}.notice.wn{background:#fffaeb;border:1px solid #fedf89;color:#b54708}
 </style></head>
 <body>
 <div class="shell">
@@ -1419,21 +1430,9 @@ td.col-cust{max-width:190px}
     </div>
     <div class="side-section">
       <div class="side-label">Ürünler</div>
-      <a href="/?product=all" class="nav-link {{ 'on' if prod_filter=='all' else '' }}"><span class="lbl"><span class="badge badge-all">TÜM</span>Tümü</span><span class="cnt">{{ stats.total }}</span></a>
-      <a href="/?product=gazi-hr" class="nav-link {{ 'on' if prod_filter=='gazi-hr' else '' }}"><span class="lbl"><span class="badge badge-hr">HR</span>Gazi HR</span><span class="cnt">{{ stats.hr_count }}</span></a>
-      <a href="/?product=autoservis-crm" class="nav-link {{ 'on' if prod_filter=='autoservis-crm' else '' }}"><span class="lbl"><span class="badge badge-asc">AS</span>AutoServis</span><span class="cnt">{{ stats.asc_count }}</span></a>
-      <a href="/?product=fiyat-teklifi" class="nav-link {{ 'on' if prod_filter=='fiyat-teklifi' else '' }}"><span class="lbl"><span class="badge badge-ft">FT</span>Fiyat Teklifi</span><span class="cnt">{{ stats.ft_count }}</span></a>
-      <a href="/?product=eta-analitik" class="nav-link {{ 'on' if prod_filter=='eta-analitik' else '' }}"><span class="lbl"><span class="badge badge-eta">EA</span>ETA Analitik</span><span class="cnt">{{ stats.eta_count }}</span></a>
-      <a href="/?product=kkdik" class="nav-link {{ 'on' if prod_filter=='kkdik' else '' }}"><span class="lbl"><span class="badge badge-kkdik">KK</span>KKDİK Suite</span><span class="cnt">{{ stats.kkdik_count }}</span></a>
-      <a href="/?product=etanom-teklif" class="nav-link {{ 'on' if prod_filter=='etanom-teklif' else '' }}"><span class="lbl"><span class="badge badge-etk">ET</span>Etanom Teklif</span><span class="cnt">{{ stats.etanom_count }}</span></a>
-      <a href="/?product=etanom-fatura" class="nav-link {{ 'on' if prod_filter=='etanom-fatura' else '' }}"><span class="lbl"><span class="badge badge-etf">EF</span>Etanom Fatura</span><span class="cnt">{{ stats.fatura_count }}</span></a>
-      <a href="/?product=etanom-tedarik" class="nav-link {{ 'on' if prod_filter=='etanom-tedarik' else '' }}"><span class="lbl"><span class="badge badge-etd">ED</span>Etanom Tedarik</span><span class="cnt">{{ stats.tedarik_count }}</span></a>
-      <a href="/?product=etanom-maliyet" class="nav-link {{ 'on' if prod_filter=='etanom-maliyet' else '' }}"><span class="lbl"><span class="badge badge-etm">EM</span>Etanom Maliyet</span><span class="cnt">{{ stats.maliyet_count }}</span></a>
+      {{ nav_products(prod_filter, stats, products) }}
     </div>
-    <div class="side-section">
-      <div class="side-label">Yönetim</div>
-      <a href="/audit-log" class="nav-link"><span class="lbl"><span class="badge badge-all">LOG</span>İşlem Geçmişi</span></a>
-    </div>
+    {{ nav_admin('') }}
     <div class="side-spacer"></div>
     <div class="side-log">
       <div class="side-label">Son İşlemler</div>
@@ -1457,6 +1456,7 @@ td.col-cust{max-width:190px}
   </aside>
 
   <main class="main">
+    {% if db_warn %}<div class="notice er">{{ db_warn }}</div>{% endif %}
     <div class="topbar">
       <div>
         <h2>
@@ -1560,15 +1560,7 @@ td.col-cust{max-width:190px}
           <div>
             <label>Ürün</label>
             <select name="product">
-              <option value="gazi-hr" {{ 'selected' if prod_filter=='gazi-hr' else '' }}>Gazi HR</option>
-              <option value="autoservis-crm" {{ 'selected' if prod_filter=='autoservis-crm' else '' }}>AutoServis CRM</option>
-              <option value="fiyat-teklifi" {{ 'selected' if prod_filter=='fiyat-teklifi' else '' }}>Fiyat Teklifi</option>
-              <option value="eta-analitik" {{ 'selected' if prod_filter=='eta-analitik' else '' }}>ETA Analitik ERP</option>
-              <option value="kkdik" {{ 'selected' if prod_filter=='kkdik' else '' }}>KKDİK Suite</option>
-              <option value="etanom-teklif" {{ 'selected' if prod_filter=='etanom-teklif' else '' }}>Etanom Teklif</option>
-              <option value="etanom-fatura" {{ 'selected' if prod_filter=='etanom-fatura' else '' }}>Etanom Fatura (İhracat)</option>
-              <option value="etanom-tedarik" {{ 'selected' if prod_filter=='etanom-tedarik' else '' }}>Etanom Tedarik</option>
-              <option value="etanom-maliyet" {{ 'selected' if prod_filter=='etanom-maliyet' else '' }}>Etanom Maliyet</option>
+              {% for k, p in products.items() %}<option value="{{ k }}" {{ 'selected' if prod_filter==k else '' }}>{{ p.label }}</option>{% endfor %}
             </select>
           </div>
           <div>
@@ -1628,15 +1620,7 @@ td.col-cust{max-width:190px}
     <div class="modal-body">
       <div class="info-section">Lisans Bilgileri</div>
       <div class="info-row"><div class="ik">Ürün</div><div class="iv">
-        {% if prod=='autoservis-crm' %}AutoServis CRM
-        {% elif prod=='fiyat-teklifi' %}Fiyat Teklifi
-        {% elif prod=='eta-analitik' %}ETA Analitik ERP
-        {% elif prod=='kkdik' %}KKDİK Suite
-        {% elif prod=='etanom-teklif' %}Etanom Teklif
-        {% elif prod=='etanom-fatura' %}Etanom Fatura (İhracat)
-        {% elif prod=='etanom-tedarik' %}Etanom Tedarik
-        {% elif prod=='etanom-maliyet' %}Etanom Maliyet
-        {% else %}Gazi HR{% endif %}
+        {{ products[prod].label if prod in products else prod }}
       </div></div>
       <div class="info-row"><div class="ik">Müşteri / Firma</div><div class="iv">{{ l.customer_name or '-' }}</div></div>
       <div class="info-row"><div class="ik">E-posta</div><div class="iv">{{ l.customer_email or '-' }}</div></div>
@@ -1753,6 +1737,7 @@ AUDIT_HTML = """<!DOCTYPE html>
 html,body{overflow-x:hidden;width:100%}
 :root{--bg:#f5f7fb;--card:#ffffff;--line:#e5e7eb;--line2:#cbd5e1;--text:#111827;--muted:#64748b;--muted2:#94a3b8;--nav:#0f172a;--nav2:#111c33;--nav-line:#233150;--accent:#2563eb;--accent-d:#1d4ed8;--accent-bg:#eff6ff;--green:#15803d;--green-bg:#ecfdf5;--amber:#b45309;--amber-bg:#fffbeb;--red:#b91c1c;--red-bg:#fef2f2;--radius:14px;--sidebar-w:268px}
 body{background:var(--bg);color:var(--text);min-height:100vh;font-family:'Roboto',Arial,sans-serif;-webkit-font-smoothing:antialiased}.shell{display:flex;min-height:100vh;min-width:0}.sidebar{width:var(--sidebar-w);flex-shrink:0;background:linear-gradient(180deg,var(--nav),var(--nav2));border-right:1px solid var(--nav-line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow-y:auto}.side-brand{display:flex;align-items:center;gap:12px;padding:22px 18px 18px}.side-brand .b{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#60a5fa,#2563eb);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:900;color:#fff}.side-brand h1{font-size:14px;font-weight:900;color:#fff}.side-brand small{display:block;color:#93a4bd;font-size:11px;margin-top:2px}.side-section{padding:8px 12px 4px}.side-label{font-size:10px;font-weight:900;letter-spacing:.11em;text-transform:uppercase;color:#74849d;padding:12px 12px 8px}.nav-link{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#dbeafe;text-decoration:none;font-size:12.5px;font-weight:700;padding:9px 10px;border-radius:10px;margin-bottom:3px;transition:background .12s,color .12s}.nav-link:hover{background:rgba(255,255,255,.07)}.nav-link.on{background:#fff;color:#1e3a8a}.nav-link .lbl{display:flex;align-items:center;gap:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.badge{min-width:24px;height:22px;border-radius:7px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:900;color:#fff}.badge-all{background:#475569}.badge-hr{background:#2563eb}.badge-asc{background:#ea580c}.badge-ft{background:#16a34a}.badge-eta{background:#7c3aed}.badge-kkdik{background:#0891b2}.badge-etk{background:#d97706}.badge-etf{background:#dc2626}.badge-etd{background:#0284c7}.badge-etm{background:#0d9488}.nav-link .cnt{background:rgba(255,255,255,.10);color:#cbd5e1;font-size:10px;font-weight:900;padding:2px 7px;border-radius:999px}.nav-link.on .cnt{background:#dbeafe;color:#1d4ed8}.side-spacer{flex:1}.side-foot{padding:12px;border-top:1px solid var(--nav-line)}.side-foot a{display:flex;align-items:center;gap:8px;color:#dbeafe;text-decoration:none;font-size:12.5px;font-weight:700;padding:9px 10px;border-radius:10px}.side-foot a:hover{background:rgba(255,255,255,.07)}.main{flex:1;min-width:0;padding:28px 32px 42px;max-width:100%}.topbar{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:20px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:22px 24px;box-shadow:0 10px 30px rgba(15,23,42,.04)}.topbar h2{font-size:24px;font-weight:900;letter-spacing:-.03em;margin-bottom:7px}.topbar p{color:var(--muted);font-size:13.5px;max-width:720px;line-height:1.55}.btn{border:none;border-radius:10px;padding:10px 15px;font-size:13px;font-weight:900;cursor:pointer;color:#fff;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:filter .12s,transform .12s;white-space:nowrap}.btn:hover{filter:brightness(.95)}.btn:active{transform:translateY(1px)}.btn-main{background:var(--accent)}.btn-muted{background:#475569}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:18px}.stat{background:#fff;border:1px solid var(--line);border-radius:16px;padding:17px 18px;min-width:0;box-shadow:0 10px 30px rgba(15,23,42,.035)}.stat .k{color:var(--muted);font-size:11px;margin-bottom:9px;font-weight:900;text-transform:uppercase;letter-spacing:.05em}.stat .v{font-size:28px;font-weight:900;letter-spacing:-.03em}.card{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden;min-width:0;box-shadow:0 10px 30px rgba(15,23,42,.04)}.card-head{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px}.card-head h3{font-size:15px;font-weight:900}.note{font-size:12px;color:var(--muted)}.filters{display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:10px;padding:16px 20px;border-bottom:1px solid var(--line);align-items:end}label{display:block;font-size:11.5px;font-weight:900;color:#334155;margin-bottom:6px}input,select{width:100%;background:#fff;border:1.5px solid #cbd5e1;color:var(--text);border-radius:10px;padding:10px 12px;font-size:13px;outline:none;font-family:inherit}input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 4px rgba(37,99,235,.12)}.table-wrap{overflow-x:auto;max-width:100%}table{width:100%;border-collapse:collapse;table-layout:auto}th,td{padding:12px 14px;border-bottom:1px solid var(--line);text-align:left;font-size:12px;vertical-align:top}th{color:var(--muted);font-size:10px;letter-spacing:.06em;text-transform:uppercase;font-weight:900;background:#f8fafc;white-space:nowrap}tbody tr:hover td{background:#f8fafc}.mono{font-family:'Roboto Mono',ui-monospace,Consolas,monospace;font-size:11px}.detail{max-width:420px;line-height:1.45;color:#334155}.path{max-width:220px;word-break:break-word;color:#475569}.ua{max-width:280px;word-break:break-word;color:#64748b;font-size:11px}.pill{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:999px;font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}.pill::before{content:"";width:6px;height:6px;border-radius:50%;flex-shrink:0}.p-green{background:var(--green-bg);color:var(--green)}.p-green::before{background:var(--green)}.p-amber{background:var(--amber-bg);color:var(--amber)}.p-amber::before{background:var(--amber)}.p-red{background:var(--red-bg);color:var(--red)}.p-red::before{background:var(--red)}.p-blue{background:var(--accent-bg);color:var(--accent-d)}.p-blue::before{background:var(--accent)}.pagination{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:16px 20px}.pagination .page-text{font-size:12.5px;color:var(--muted);font-weight:700}.pagination .pager{display:flex;gap:8px}.empty{padding:36px;color:var(--muted);text-align:center}@media(max-width:1180px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.filters{grid-template-columns:1fr 1fr}}@media(max-width:980px){.sidebar{display:none}.main{padding:20px}}@media(max-width:700px){.main{padding:14px}.stats{grid-template-columns:1fr}.filters{grid-template-columns:1fr}.topbar{padding:18px}.btn{width:100%}.topbar>div:last-child{width:100%}}
+.notice{padding:12px 16px;border-radius:12px;margin-bottom:16px;font-size:13px;font-weight:800;line-height:1.5}.notice.ok{background:#ecfdf3;border:1px solid #abefc6;color:#067647}.notice.er{background:#fff1f0;border:1px solid #fecdca;color:#b42318}.notice.wn{background:#fffaeb;border:1px solid #fedf89;color:#b54708}
 </style></head>
 <body>
 <div class="shell">
@@ -1760,26 +1745,15 @@ body{background:var(--bg);color:var(--text);min-height:100vh;font-family:'Roboto
     <div class="side-brand"><div class="b">GM</div><div><h1>Gazi Medya</h1><small>Lisans Paneli</small></div></div>
     <div class="side-section">
       <div class="side-label">Ürünler</div>
-      <a href="/?product=all" class="nav-link"><span class="lbl"><span class="badge badge-all">TÜM</span>Tümü</span><span class="cnt">{{ stats.total }}</span></a>
-      <a href="/?product=gazi-hr" class="nav-link"><span class="lbl"><span class="badge badge-hr">HR</span>Gazi HR</span><span class="cnt">{{ stats.hr_count }}</span></a>
-      <a href="/?product=autoservis-crm" class="nav-link"><span class="lbl"><span class="badge badge-asc">AS</span>AutoServis</span><span class="cnt">{{ stats.asc_count }}</span></a>
-      <a href="/?product=fiyat-teklifi" class="nav-link"><span class="lbl"><span class="badge badge-ft">FT</span>Fiyat Teklifi</span><span class="cnt">{{ stats.ft_count }}</span></a>
-      <a href="/?product=eta-analitik" class="nav-link"><span class="lbl"><span class="badge badge-eta">EA</span>ETA Analitik</span><span class="cnt">{{ stats.eta_count }}</span></a>
-      <a href="/?product=kkdik" class="nav-link"><span class="lbl"><span class="badge badge-kkdik">KK</span>KKDİK Suite</span><span class="cnt">{{ stats.kkdik_count }}</span></a>
-      <a href="/?product=etanom-teklif" class="nav-link"><span class="lbl"><span class="badge badge-etk">ET</span>Etanom Teklif</span><span class="cnt">{{ stats.etanom_count }}</span></a>
-      <a href="/?product=etanom-fatura" class="nav-link"><span class="lbl"><span class="badge badge-etf">EF</span>Etanom Fatura</span><span class="cnt">{{ stats.fatura_count }}</span></a>
-      <a href="/?product=etanom-tedarik" class="nav-link"><span class="lbl"><span class="badge badge-etd">ED</span>Etanom Tedarik</span><span class="cnt">{{ stats.tedarik_count }}</span></a>
-      <a href="/?product=etanom-maliyet" class="nav-link"><span class="lbl"><span class="badge badge-etm">EM</span>Etanom Maliyet</span><span class="cnt">{{ stats.maliyet_count }}</span></a>
+      {{ nav_products(prod_filter, stats, products) }}
     </div>
-    <div class="side-section">
-      <div class="side-label">Yönetim</div>
-      <a href="/audit-log" class="nav-link on"><span class="lbl"><span class="badge badge-all">LOG</span>İşlem Geçmişi</span></a>
-    </div>
+    {{ nav_admin('audit') }}
     <div class="side-spacer"></div>
     <div class="side-foot"><a href="/change-password">Şifre Değiştir</a><a href="/logout">Çıkış Yap</a></div>
   </aside>
 
   <main class="main">
+    {% if db_warn %}<div class="notice er">{{ db_warn }}</div>{% endif %}
     <div class="topbar">
       <div>
         <h2>İşlem Geçmişi</h2>
@@ -1845,6 +1819,531 @@ body{background:var(--bg);color:var(--text);min-height:100vh;font-family:'Roboto
   </main>
 </div>
 </body></html>"""
+
+
+# ══ Ürün yönetimi, yedek, içe aktarma ═════════════════════════════════════════
+_NAV_MACROS = """{% macro nav_products(prod_filter, stats, products) %}
+      <a href="/?product=all" class="nav-link {{ 'on' if prod_filter=='all' else '' }}"><span class="lbl"><span class="badge badge-all">TÜM</span>Tümü</span><span class="cnt">{{ stats.total }}</span></a>
+      {% for k, p in products.items() %}
+      <a href="/?product={{ k }}" class="nav-link {{ 'on' if prod_filter==k else '' }}"><span class="lbl"><span class="badge" style="background:{{ p.color }}">{{ p.badge }}</span>{{ p.label }}</span><span class="cnt">{{ stats.by.get(k, 0) }}</span></a>
+      {% endfor %}
+{% endmacro %}
+{% macro nav_admin(active) %}
+    <div class="side-section">
+      <div class="side-label">Yönetim</div>
+      <a href="/audit-log" class="nav-link {{ 'on' if active=='audit' else '' }}"><span class="lbl"><span class="badge badge-all">LOG</span>İşlem Geçmişi</span></a>
+      <a href="/products" class="nav-link {{ 'on' if active=='products' else '' }}"><span class="lbl"><span class="badge badge-all">ÜRN</span>Ürün Yönetimi</span></a>
+      <a href="/backup" class="nav-link {{ 'on' if active=='backup' else '' }}"><span class="lbl"><span class="badge badge-all">YDK</span>Yedek / İçe Aktar</span></a>
+    </div>
+{% endmacro %}
+"""
+
+_PANEL_BASE = PANEL_HTML
+_SHELL_HEAD = _NAV_MACROS + _PANEL_BASE[:_PANEL_BASE.index("<body>")].replace(
+    "<title>Gazi Medya Lisans Paneli</title>", "<title>{{ title }} | Gazi Medya Lisans Paneli</title>")
+_SHELL_HEAD = _SHELL_HEAD.replace("</style></head>", "textarea.code{font-family:'Roboto Mono',Consolas,monospace;font-size:12px;min-height:150px}.mini{font-size:12px;color:var(--muted);line-height:1.55;margin-top:6px}</style></head>")
+_SHELL_OPEN = """<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="side-brand"><div class="b">GM</div><div><h1>Gazi Medya</h1><small>Lisans Paneli</small></div></div>
+    <div class="side-section">
+      <div class="side-label">Ürünler</div>
+      {{ nav_products(prod_filter, stats, products) }}
+    </div>
+    {{ nav_admin(active_page) }}
+    <div class="side-spacer"></div>
+    <div class="side-foot"><a href="/change-password">Şifre Değiştir</a><a href="/logout">Çıkış Yap</a></div>
+  </aside>
+  <main class="main">
+    {% if db_warn %}<div class="notice er">{{ db_warn }}</div>{% endif %}
+"""
+_SHELL_CLOSE = """
+  </main>
+</div>
+<div class="toast" id="toast">Kopyalandı</div>
+<script>
+function openM(id){const el=document.getElementById(id);if(el)el.classList.add('open');}
+function closeM(id){const el=document.getElementById(id);if(el)el.classList.remove('open');}
+function copyText(text){navigator.clipboard.writeText(text).then(()=>{const t=document.getElementById('toast');t.classList.add('show');setTimeout(()=>t.classList.remove('show'),1800);});}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.modal.open').forEach(m=>m.classList.remove('open'));});
+</script>
+</body></html>"""
+
+PANEL_HTML = _NAV_MACROS + PANEL_HTML
+AUDIT_HTML = _NAV_MACROS + AUDIT_HTML
+
+PRODUCTS_BODY = """
+<div class="topbar">
+  <div><h2>Ürün Yönetimi</h2><p>Yeni ürünleri kod değiştirmeden buradan ekleyin. Ürün eklenince yan menü, lisans oluşturma listesi ve doğrulama adresi otomatik oluşur.</p></div>
+  <div><button class="btn btn-main" type="button" onclick="openM('yeniUrun')">+ Yeni Ürün Ekle</button></div>
+</div>
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}
+{% if err %}<div class="notice er">{{ err }}</div>{% endif %}
+<div class="card">
+  <div class="card-head"><h3>Ürünler</h3><div class="note">{{ products|length }} ürün</div></div>
+  <div class="card-body table-wrap" style="padding:0">
+    <table>
+      <thead><tr><th>Ürün</th><th>Kod</th><th>Önek</th><th>Doğrulama Adresi</th><th>Lisans</th><th>İşlemler</th></tr></thead>
+      <tbody>
+      {% for k, p in products.items() %}
+      <tr>
+        <td><span class="lbl" style="display:flex;align-items:center;gap:9px"><span class="badge" style="background:{{ p.color }};width:30px;height:24px;border-radius:9px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:900">{{ p.badge }}</span><b>{{ p.label }}</b></span></td>
+        <td><span class="kbox" onclick="copyText('{{ k }}')">{{ k }}</span></td>
+        <td><span class="kbox">{{ p.prefix }}</span></td>
+        <td><span class="kbox" onclick="copyText('{{ urls[k] }}')" title="Kopyala">{{ urls[k] }}</span></td>
+        <td>{{ stats.by.get(k, 0) }}</td>
+        <td><div class="actions-row">
+          <button class="btn btn-muted btn-xs" type="button" onclick="openM('kod_{{ loop.index }}')">İstemci Kodu</button>
+          <button class="btn btn-main btn-xs" type="button" onclick="openM('duz_{{ loop.index }}')">Düzenle</button>
+          {% if stats.by.get(k, 0) == 0 %}
+          <form method="POST" action="/products/{{ k }}/delete" style="display:inline" onsubmit="return confirm('Ürün silinecek. Devam?')"><button class="btn btn-red btn-xs" type="submit">Sil</button></form>
+          {% endif %}
+        </div></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+<div class="mini">İmza anahtarı ve önek ürün oluşturulduktan sonra değiştirilemez (mevcut lisanslar geçersiz kalırdı). Lisansı olan ürün silinemez.</div>
+
+<div id="yeniUrun" class="modal" onclick="if(event.target===this)closeM('yeniUrun')">
+  <div class="modal-box"><div class="modal-head"><h4>Yeni Ürün Ekle</h4><button class="modal-close" type="button" onclick="closeM('yeniUrun')">&times;</button></div>
+  <div class="modal-body"><form method="POST" action="/products/add">
+    <div class="form-grid">
+      <div class="full"><label>Ürün Adı</label><input name="label" required placeholder="Etanom Ödeme"></div>
+      <div><label>Ürün Kodu</label><input name="slug" required pattern="[a-z0-9-]{3,40}" placeholder="etanom-odeme"><div class="mini">Küçük harf, rakam, tire. Adres: /api/&lt;kod&gt;-license</div></div>
+      <div><label>Lisans Öneki</label><input name="prefix" required pattern="[A-Z]{2,8}" placeholder="ETNOD"><div class="mini">2-8 BÜYÜK harf</div></div>
+      <div><label>Rozet (2 harf)</label><input name="badge" maxlength="3" placeholder="EO"></div>
+      <div><label>Renk</label><input name="color" type="color" value="#475467" style="height:42px;padding:4px"></div>
+      <div class="full"><label>İmza Anahtarı</label><input name="secret" placeholder="Boş bırakın: otomatik güçlü anahtar üretilir"><div class="mini">Boş bırakırsanız rastgele 40 karakterlik anahtar oluşturulur. Ürün eklenince "İstemci Kodu" ile programa yapıştıracağınız kodu alırsınız.</div></div>
+    </div>
+    <div class="actions"><button class="btn btn-muted" type="button" onclick="closeM('yeniUrun')">Vazgeç</button><button class="btn btn-main" type="submit">Ürünü Ekle</button></div>
+  </form></div></div>
+</div>
+{% for k, p in products.items() %}
+<div id="kod_{{ loop.index }}" class="modal" onclick="if(event.target===this)closeM('kod_{{ loop.index }}')">
+  <div class="modal-box" style="max-width:620px"><div class="modal-head"><h4>{{ p.label }} · İstemci Kodu</h4><button class="modal-close" type="button" onclick="closeM('kod_{{ loop.index }}')">&times;</button></div>
+  <div class="modal-body">
+    <div class="mini" style="margin:0 0 10px">Programın <b>utils/license_manager.py</b> dosyasındaki anahtar, önek ve panel adresini bununla aynı yapın. Bu bilgiyi kimseyle paylaşmayın.</div>
+    <textarea class="code" readonly onclick="this.select()">{{ snippets[k] }}</textarea>
+    <div class="actions"><button class="btn btn-main" type="button" onclick="copyText(this.parentNode.previousElementSibling.value)">Kopyala</button></div>
+  </div></div>
+</div>
+<div id="duz_{{ loop.index }}" class="modal" onclick="if(event.target===this)closeM('duz_{{ loop.index }}')">
+  <div class="modal-box"><div class="modal-head"><h4>{{ p.label }} · Düzenle</h4><button class="modal-close" type="button" onclick="closeM('duz_{{ loop.index }}')">&times;</button></div>
+  <div class="modal-body"><form method="POST" action="/products/{{ k }}/edit">
+    <label>Ürün Adı</label><input name="label" value="{{ p.label }}" required>
+    <label>Rozet</label><input name="badge" value="{{ p.badge }}" maxlength="3">
+    <label>Renk</label><input name="color" type="color" value="{{ p.color }}" style="height:42px;padding:4px">
+    <div class="actions"><button class="btn btn-main" type="submit">Kaydet</button></div>
+  </form></div></div>
+</div>
+{% endfor %}
+"""
+
+BACKUP_BODY = """
+<div class="topbar">
+  <div><h2>Yedek ve İçe Aktarma</h2><p>Veritabanının tam yedeğini indirin, eski bir yedeği geri yükleyin ya da kaybolan lisansları listeden yeniden oluşturun.</p></div>
+  <div><a class="btn btn-green" href="/backup/download">Yedeği İndir (.db)</a></div>
+</div>
+{% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}
+{% if err %}<div class="notice er">{{ err }}</div>{% endif %}
+{% if not persistent %}<div class="notice wn">Veritabanı konumu: kalıcı Volume tanımlı değil (yerel / geçici disk).</div>{% endif %}
+{% if result %}
+<div class="card" style="margin-bottom:18px"><div class="card-head"><h3>İçe Aktarma Sonucu {{ '(ÖNİZLEME - kaydedilmedi)' if dry else '' }}</h3></div>
+<div class="card-body">
+  <div class="mini" style="margin:0 0 8px">Eklenen: <b>{{ result.added }}</b> &middot; Zaten var: <b>{{ result.exists }}</b> &middot; Hatalı: <b>{{ result.errors|length }}</b></div>
+  {% for e in result.errors %}<div class="mini" style="color:#b42318">{{ e }}</div>{% endfor %}
+</div></div>
+{% endif %}
+<div class="card" style="margin-bottom:18px">
+  <div class="card-head"><h3>Lisansları Listeden Geri Yükle</h3></div>
+  <div class="card-body">
+    <form method="POST" action="/import" enctype="multipart/form-data">
+      <label>Lisans listesi (Excel/CSV dışa aktarımı ya da satır satır: Lisans anahtarı ; Donanım ID ; Müşteri)</label>
+      <textarea class="code" name="text" placeholder="ETNTD-1A2B3C-ABC123-9F8E7D6C;A1B2C3-D4E5F6-A1B2C3-D4E5F6;Müşteri A"></textarea>
+      <div class="mini">Ürün, anahtarın önekinden otomatik bulunur. Anahtar imzası ve Donanım ID uyumu doğrulanır; hatalı satırlar eklenmez. Anahtarın içindeki bitiş tarihi korunur, müşteri yeni anahtar almaz.</div>
+      <div style="margin-top:10px"><label>veya dosya (.csv / .txt)</label><input type="file" name="file" accept=".csv,.txt"></div>
+      <label style="margin-top:12px;display:flex;gap:8px;align-items:center"><input type="checkbox" name="dry" value="1" style="width:auto"> Önce önizle (kaydetme, sadece kontrol et)</label>
+      <div class="actions"><button class="btn btn-main" type="submit">İçe Aktar</button></div>
+    </form>
+  </div>
+</div>
+<div class="card" style="margin-bottom:18px">
+  <div class="card-head"><h3>Yedekten Geri Yükle (.db)</h3></div>
+  <div class="card-body">
+    <form method="POST" action="/restore-db" enctype="multipart/form-data" onsubmit="return confirm('Mevcut veritabanının yerine yüklenen yedek geçecek (mevcut olan önce yedeklenir). Devam?')">
+      <input type="file" name="file" accept=".db" required>
+      <div class="mini">Yüklenen yedek mevcut veritabanının yerine geçer; geri yüklemeden önce mevcut hâl otomatik yedeklenir. Yönetici şifresi de yedekteki hâline döner.</div>
+      <div class="actions"><button class="btn btn-orange" type="submit">Geri Yükle</button></div>
+    </form>
+  </div>
+</div>
+<div class="card">
+  <div class="card-head"><h3>Otomatik Yedekler</h3><div class="note">Günde bir, son 14 yedek tutulur</div></div>
+  <div class="card-body table-wrap" style="padding:0">
+    <table><thead><tr><th>Dosya</th><th>Boyut</th><th>Tarih</th><th></th></tr></thead><tbody>
+    {% for b in backups %}<tr><td>{{ b.name }}</td><td>{{ b.size }} KB</td><td>{{ b.date }}</td><td><a class="btn btn-muted btn-xs" href="/backup/file/{{ b.name }}">İndir</a></td></tr>
+    {% else %}<tr><td colspan="4" style="padding:26px;color:var(--muted)">Henüz otomatik yedek yok.</td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+</div>
+"""
+
+
+def _page(title, body, **ctx):
+    conn = get_db()
+    stats = _sidebar_stats(conn)
+    conn.close()
+    tpl = _SHELL_HEAD + _SHELL_OPEN + body + _SHELL_CLOSE
+    ctx.setdefault("active_page", "")
+    return render_template_string(tpl, title=title, stats=stats, products=PRODUCTS, prod_filter=None, **ctx)
+
+
+@app.context_processor
+def _inject_globals():
+    return {"db_warn": DB_WARN}
+
+
+def _base_url():
+    proto = request.headers.get("X-Forwarded-Proto", request.scheme).split(",")[0].strip()
+    return f"{proto}://{request.host}"
+
+
+def _api_path(slug):
+    p = PRODUCTS.get(slug, {})
+    return f"/api/{(p.get('alias') or slug)}-license"
+
+
+def _client_snippet(slug):
+    p = PRODUCTS[slug]
+    ints = list(p["key"])
+    rows = [",".join(str(x) for x in ints[i:i + 16]) for i in range(0, len(ints), 16)]
+    body = ",\n    ".join(rows)
+    return (f"_K_{p['prefix']} = [\n    {body}\n]\nPREFIX = \"{p['prefix']}\"\n"
+            f"PANEL_URL = \"{_base_url()}{_api_path(slug)}\"\n")
+
+
+@app.route("/products")
+@auth
+def products_page():
+    urls = {k: _base_url() + _api_path(k) for k in PRODUCTS}
+    snippets = {k: _client_snippet(k) for k in PRODUCTS}
+    return _page("Ürün Yönetimi", PRODUCTS_BODY, active_page="products", urls=urls, snippets=snippets,
+                 msg=request.args.get("msg", ""), err=request.args.get("err", ""))
+
+
+def _prod_redirect(msg="", err=""):
+    from urllib.parse import quote
+    q = f"?msg={quote(msg)}" if msg else (f"?err={quote(err)}" if err else "")
+    return redirect("/products" + q)
+
+
+@app.route("/products/add", methods=["POST"])
+@auth
+def products_add():
+    label = request.form.get("label", "").strip()[:60]
+    slug = request.form.get("slug", "").strip().lower()
+    prefix = request.form.get("prefix", "").strip().upper()
+    badge = (request.form.get("badge", "").strip() or label[:2]).upper()[:3]
+    color = request.form.get("color", "#475467").strip()
+    secret = request.form.get("secret", "").strip()
+    if not label:
+        return _prod_redirect(err="Ürün adı gerekli.")
+    if not re.fullmatch(r"[a-z0-9-]{3,40}", slug):
+        return _prod_redirect(err="Ürün kodu 3-40 karakter, küçük harf/rakam/tire olmalı.")
+    if not re.fullmatch(r"[A-Z]{2,8}", prefix):
+        return _prod_redirect(err="Lisans öneki 2-8 büyük harften oluşmalı.")
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        color = "#475467"
+    if not secret:
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        secret = "".join(secrets.choice(alphabet) for _ in range(40))
+    if len(secret) < 16 or not secret.isascii():
+        return _prod_redirect(err="İmza anahtarı en az 16 karakter ve yalnızca ASCII olmalı.")
+    if slug in PRODUCTS or any(p.get("alias") == slug for p in PRODUCTS.values()):
+        return _prod_redirect(err="Bu ürün kodu zaten var.")
+    if any(p["prefix"] == prefix for p in PRODUCTS.values()):
+        return _prod_redirect(err="Bu önek başka bir üründe kullanılıyor.")
+    conn = get_db()
+    nxt = (conn.execute("SELECT COALESCE(MAX(sort_order),0)+1 FROM products").fetchone()[0])
+    conn.execute(
+        "INSERT INTO products (slug,prefix,label,secret,color,emoji,badge,api_alias,sort_order) VALUES (?,?,?,?,?,?,?,?,?)",
+        (slug, prefix, label, secret, color, "", badge, "", nxt))
+    conn.commit()
+    conn.close()
+    _load_products()
+    log("ÜRÜN EKLENDİ", f"{label} | {slug} | {prefix}")
+    return _prod_redirect(msg=f"'{label}' eklendi. 'İstemci Kodu' düğmesiyle programa yapıştıracağınız kodu alın.")
+
+
+@app.route("/products/<slug>/edit", methods=["POST"])
+@auth
+def products_edit(slug):
+    if slug not in PRODUCTS:
+        return _prod_redirect(err="Ürün bulunamadı.")
+    label = request.form.get("label", "").strip()[:60] or PRODUCTS[slug]["label"]
+    badge = (request.form.get("badge", "").strip() or label[:2]).upper()[:3]
+    color = request.form.get("color", "").strip()
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        color = PRODUCTS[slug]["color"]
+    conn = get_db()
+    conn.execute("UPDATE products SET label=?, badge=?, color=? WHERE slug=?", (label, badge, color, slug))
+    conn.commit()
+    conn.close()
+    _load_products()
+    log("ÜRÜN DÜZENLENDİ", f"{label} | {slug}")
+    return _prod_redirect(msg="Ürün güncellendi.")
+
+
+@app.route("/products/<slug>/delete", methods=["POST"])
+@auth
+def products_delete(slug):
+    conn = get_db()
+    n = conn.execute("SELECT COUNT(*) FROM licenses WHERE product=?", (slug,)).fetchone()[0]
+    if slug not in PRODUCTS:
+        conn.close()
+        return _prod_redirect(err="Ürün bulunamadı.")
+    if n:
+        conn.close()
+        return _prod_redirect(err="Lisansı olan ürün silinemez.")
+    conn.execute("DELETE FROM products WHERE slug=?", (slug,))
+    conn.commit()
+    conn.close()
+    _load_products()
+    log("ÜRÜN SİLİNDİ", slug)
+    return _prod_redirect(msg="Ürün silindi.")
+
+
+# ── Yedek ─────────────────────────────────────────────────────────────────────
+def _make_backup_file(path):
+    src = get_db()
+    dst = sqlite3.connect(path)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+
+
+def _auto_backup_once():
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    today = os.path.join(BACKUP_DIR, f"licenses-{datetime.now().strftime('%Y%m%d')}.db")
+    if not os.path.exists(today):
+        _make_backup_file(today)
+    files = sorted(f for f in os.listdir(BACKUP_DIR) if re.fullmatch(r"licenses-\d{8}\.db", f))
+    for old in files[:-14]:
+        try:
+            os.remove(os.path.join(BACKUP_DIR, old))
+        except OSError:
+            pass
+
+
+def _auto_backup_loop():
+    time.sleep(5)
+    while True:
+        try:
+            _auto_backup_once()
+        except Exception as e:
+            print("Otomatik yedek hatası:", e)
+        time.sleep(3600)
+
+
+def _list_backups():
+    out = []
+    if os.path.isdir(BACKUP_DIR):
+        for f in sorted(os.listdir(BACKUP_DIR), reverse=True):
+            if re.fullmatch(r"(licenses|onceki)-[0-9-]+\.db", f):
+                p = os.path.join(BACKUP_DIR, f)
+                out.append({"name": f, "size": max(1, os.path.getsize(p) // 1024),
+                            "date": datetime.fromtimestamp(os.path.getmtime(p)).strftime("%d.%m.%Y %H:%M")})
+    return out
+
+
+@app.route("/backup")
+@auth
+def backup_page():
+    return _page("Yedek / İçe Aktar", BACKUP_BODY, active_page="backup", backups=_list_backups(),
+                 persistent=DB_PERSISTENT, msg=request.args.get("msg", ""), err=request.args.get("err", ""),
+                 result=None, dry=False)
+
+
+@app.route("/backup/download")
+@auth
+def backup_download():
+    fd, tmp = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        _make_backup_file(tmp)
+        data = open(tmp, "rb").read()
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    log("YEDEK İNDİRİLDİ", "")
+    name = f"licenses-yedek-{datetime.now().strftime('%Y%m%d-%H%M')}.db"
+    return Response(data, mimetype="application/octet-stream",
+                    headers={"Content-Disposition": f"attachment; filename={name}"})
+
+
+@app.route("/backup/file/<name>")
+@auth
+def backup_file(name):
+    if not re.fullmatch(r"(licenses|onceki)-[0-9-]+\.db", name):
+        return "Geçersiz dosya", 400
+    return send_from_directory(BACKUP_DIR, name, as_attachment=True)
+
+
+@app.route("/restore-db", methods=["POST"])
+@auth
+def restore_db():
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return redirect("/backup?err=Dosya+seçilmedi")
+    fd, tmp = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        f.save(tmp)
+        chk = sqlite3.connect(tmp)
+        try:
+            n = chk.execute("SELECT COUNT(*) FROM licenses").fetchone()[0]
+        except Exception:
+            chk.close()
+            return redirect("/backup?err=Bu%20dosya%20ge%C3%A7erli%20bir%20lisans%20yede%C4%9Fi%20de%C4%9Fil")
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        _make_backup_file(os.path.join(BACKUP_DIR, f"onceki-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"))
+        dst = get_db()
+        chk.backup(dst)
+        dst.close()
+        chk.close()
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    init_db()
+    _load_products()
+    log("YEDEKTEN GERİ YÜKLENDİ", f"{n} lisans")
+    return redirect(f"/backup?msg={n}+lisans+geri+y%C3%BCklendi.")
+
+
+# ── Toplu içe aktarma ─────────────────────────────────────────────────────────
+_KEY_RE = re.compile(r"[A-Z]{2,8}-[0-9A-F]{6}-[0-9A-Z]+-[0-9A-F]{8}")
+_HW_RE = re.compile(r"[0-9A-F]{6}(?:-[0-9A-F]{6}){3}")
+
+
+def _parse_import(text):
+    import csv as _csv
+    text = (text or "").replace("\ufeff", "").strip()
+    if not text:
+        return []
+    first = text.splitlines()[0]
+    delim = max(";\t,", key=lambda d: first.count(d)) if any(d in first for d in ";\t,") else ";"
+    rows = list(_csv.reader(io.StringIO(text), delimiter=delim))
+    hmap = None
+    out = []
+    for n, cells in enumerate(rows, 1):
+        cells = [c.strip() for c in cells]
+        if not any(cells):
+            continue
+        if hmap is None and n == 1 and any("Lisans Anahtar" in c for c in cells):
+            hmap = {c: i for i, c in enumerate(cells)}
+            continue
+        d = {"line": n, "raw": " ".join(cells)[:90]}
+        if hmap:
+            g = lambda name: cells[hmap[name]] if name in hmap and hmap[name] < len(cells) else ""
+            d.update(key=g("Lisans Anahtarı").upper(), hw=g("HW ID").upper(), customer=g("Müşteri/Firma"),
+                     email=g("E-posta"), phone=g("Telefon"), package=g("Paket"), notes=g("Not"))
+        else:
+            joined = " ".join(cells).upper()
+            km = _KEY_RE.search(joined)
+            key = km.group(0) if km else ""
+            rest = joined.replace(key, " ") if key else joined
+            hm = _HW_RE.search(rest)
+            hw = hm.group(0) if hm else ""
+            cust = ""
+            for c in cells:
+                cu = c.upper()
+                if c and cu != key and cu != hw and not _KEY_RE.fullmatch(cu) and not _HW_RE.fullmatch(cu):
+                    cust = c
+                    break
+            d.update(key=key, hw=hw, customer=cust, email="", phone="", package="", notes="")
+        out.append(d)
+    return out
+
+
+def _import_rows(rows, dry):
+    prefix_map = {p["prefix"]: k for k, p in PRODUCTS.items()}
+    res = {"added": 0, "exists": 0, "errors": []}
+    conn = get_db()
+    now_iso = datetime.now().isoformat()
+    who = "içe aktarma:" + _current_admin_user()
+    for r in rows:
+        tag = f"Satır {r['line']}"
+        key, hw = r.get("key", ""), r.get("hw", "")
+        if not _KEY_RE.fullmatch(key or ""):
+            res["errors"].append(f"{tag}: lisans anahtarı bulunamadı ({r['raw']})")
+            continue
+        if not _HW_RE.fullmatch(hw or ""):
+            res["errors"].append(f"{tag}: Donanım ID bulunamadı ({key})")
+            continue
+        prod = prefix_map.get(key.split("-")[0])
+        if not prod:
+            res["errors"].append(f"{tag}: önek tanınmıyor ({key})")
+            continue
+        try:
+            ts = int(key.split("-")[2], 36)
+            expires = datetime.fromtimestamp(ts).isoformat()
+        except Exception:
+            res["errors"].append(f"{tag}: bitiş tarihi çözülemedi ({key})")
+            continue
+        ok, msg = validate_key_math(key, hw, expires, prod)
+        if not ok:
+            res["errors"].append(f"{tag}: {msg} ({key})")
+            continue
+        if conn.execute("SELECT 1 FROM licenses WHERE license_key=?", (key,)).fetchone():
+            res["exists"] += 1
+            continue
+        pkg = r.get("package") if r.get("package") in ("starter", "standard", "enterprise") else "enterprise"
+        if not dry:
+            conn.execute(
+                """INSERT INTO licenses (license_key,hw_id,product,customer_name,customer_email,customer_phone,
+                   expires_at,notes,package,created_by,activated_at,activated_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (key, hw, prod, r.get("customer", ""), r.get("email", ""), r.get("phone", ""), expires,
+                 (r.get("notes") or "") or "İçe aktarıldı", pkg, who, now_iso, who))
+        res["added"] += 1
+    if not dry:
+        conn.commit()
+    conn.close()
+    res["errors"] = res["errors"][:100]
+    return res
+
+
+@app.route("/import", methods=["POST"])
+@auth
+def import_licenses():
+    text = request.form.get("text", "")
+    f = request.files.get("file")
+    if f and f.filename:
+        raw = f.read()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1254", errors="replace")
+    dry = request.form.get("dry") == "1"
+    rows = _parse_import(text)
+    if not rows:
+        return redirect("/backup?err=Liste+bo%C5%9F")
+    res = _import_rows(rows, dry)
+    if not dry:
+        log("LİSANS İÇE AKTARILDI", f"{res['added']} eklendi, {res['exists']} zaten vardı, {len(res['errors'])} hatalı")
+    return _page("Yedek / İçe Aktar", BACKUP_BODY, active_page="backup", backups=_list_backups(),
+                 persistent=DB_PERSISTENT, msg="", err="", result=res, dry=dry)
+
+
+threading.Thread(target=_auto_backup_loop, daemon=True).start()
 
 
 if __name__ == "__main__":
