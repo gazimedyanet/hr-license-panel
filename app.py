@@ -659,6 +659,7 @@ def index():
         ).fetchall()
     now  = datetime.now().isoformat()
     soon = (datetime.now() + timedelta(days=30)).isoformat()
+    licenses = _decorate(licenses)
     stats = _sidebar_stats(conn)
     logs = conn.execute("SELECT * FROM audit_log ORDER BY created_at DESC, id DESC LIMIT 25").fetchall()
     conn.close()
@@ -867,562 +868,19 @@ def health():
 
 
 
-LOGIN_HTML = """<!DOCTYPE html>
-<html lang="tr">
-<head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Gazi Medya | Lisans Yönetim Paneli</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-:root{
-  --navy:#07111f;--navy2:#0f1b2d;--panel:#0b1626;--paper:#ffffff;
-  --ink:#101828;--muted:#667085;--soft:#f2f4f7;--line:#e4e7ec;
-  --brand:#1d4ed8;--brand2:#0f766e;--brand-soft:#eff6ff;
-  --danger:#b42318;--danger-bg:#fff1f0;--danger-line:#fecdca;
-  --shadow:0 28px 70px rgba(2,6,23,.34);
-}
-html,body{min-height:100%;overflow-x:hidden}
-body{
-  min-height:100vh;
-  font-family:'Inter',Arial,sans-serif;
-  color:var(--ink);
-  background:
-    radial-gradient(circle at 8% 8%,rgba(29,78,216,.24),transparent 30%),
-    radial-gradient(circle at 92% 12%,rgba(15,118,110,.22),transparent 32%),
-    linear-gradient(135deg,#06101f 0%,#0b1324 48%,#111827 100%);
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  padding:34px;
-  -webkit-font-smoothing:antialiased;
-}
-body:before{
-  content:"";
-  position:fixed;
-  inset:0;
-  background-image:
-    linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),
-    linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);
-  background-size:44px 44px;
-  mask-image:linear-gradient(to bottom,rgba(0,0,0,.95),transparent 82%);
-  pointer-events:none;
-}
-.login-shell{
-  position:relative;
-  width:min(1040px,100%);
-  min-height:640px;
-  background:rgba(255,255,255,.96);
-  border:1px solid rgba(255,255,255,.42);
-  border-radius:30px;
-  box-shadow:var(--shadow);
-  overflow:hidden;
-  display:grid;
-  grid-template-columns:1.12fr .88fr;
-}
-.login-info{
-  position:relative;
-  padding:42px;
-  color:#fff;
-  background:
-    linear-gradient(145deg,rgba(7,17,31,.98),rgba(15,27,45,.96)),
-    radial-gradient(circle at 20% 20%,rgba(29,78,216,.60),transparent 38%);
-  overflow:hidden;
-}
-.login-info:before{
-  content:"";
-  position:absolute;
-  width:420px;height:420px;
-  right:-170px;bottom:-150px;
-  border-radius:50%;
-  background:radial-gradient(circle,rgba(37,99,235,.34),transparent 68%);
-}
-.login-info:after{
-  content:"";
-  position:absolute;
-  inset:0;
-  background-image:linear-gradient(rgba(255,255,255,.055) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.055) 1px,transparent 1px);
-  background-size:34px 34px;
-  opacity:.38;
-  pointer-events:none;
-}
-.brand-row{position:relative;z-index:1;display:flex;align-items:center;gap:14px;margin-bottom:76px}
-.brand-mark{
-  width:48px;height:48px;border-radius:15px;
-  background:linear-gradient(135deg,#2563eb,#0f766e);
-  display:flex;align-items:center;justify-content:center;
-  color:#fff;font-size:15px;font-weight:900;letter-spacing:-.04em;
-  box-shadow:0 18px 34px rgba(37,99,235,.30);
-}
-.brand-name{font-size:17px;font-weight:850;letter-spacing:-.03em}
-.brand-sub{font-size:12px;color:#b9c7d8;margin-top:2px;font-weight:500}
-.hero{position:relative;z-index:1;max-width:500px}
-.eyebrow{
-  display:inline-flex;align-items:center;gap:8px;
-  color:#bfdbfe;background:rgba(37,99,235,.16);border:1px solid rgba(147,197,253,.22);
-  border-radius:999px;padding:8px 12px;font-size:12px;font-weight:700;margin-bottom:20px;
-}
-.eyebrow:before{content:"";width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 4px rgba(34,197,94,.14)}
-.hero h1{font-size:42px;line-height:1.06;letter-spacing:-.055em;font-weight:900;margin-bottom:18px}
-.hero p{font-size:15px;line-height:1.72;color:#c9d5e4;max-width:430px}
-.feature-grid{position:relative;z-index:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:46px;max-width:500px}
-.feature{
-  background:rgba(255,255,255,.075);
-  border:1px solid rgba(255,255,255,.11);
-  border-radius:18px;
-  padding:16px;
-  backdrop-filter:blur(8px);
-}
-.feature strong{display:block;font-size:13px;font-weight:800;margin-bottom:5px;color:#fff}
-.feature span{display:block;color:#b9c7d8;font-size:12px;line-height:1.45}
-.login-area{display:flex;align-items:center;justify-content:center;padding:48px;background:linear-gradient(180deg,#ffffff 0%,#f8fafc 100%)}
-.card{width:100%;max-width:390px}
-.card-top{margin-bottom:30px}
-.secure-badge{
-  width:58px;height:58px;border-radius:18px;
-  background:linear-gradient(135deg,var(--brand-soft),#ecfdf3);
-  border:1px solid #dbeafe;
-  display:flex;align-items:center;justify-content:center;
-  margin-bottom:20px;
-}
-.secure-badge svg{width:28px;height:28px;color:var(--brand)}
-h2{font-size:27px;line-height:1.18;letter-spacing:-.04em;font-weight:900;margin-bottom:9px;color:var(--ink)}
-.sub{color:var(--muted);font-size:14px;line-height:1.58}
-.err{
-  display:flex;align-items:flex-start;gap:10px;
-  background:var(--danger-bg);
-  border:1px solid var(--danger-line);
-  color:var(--danger);
-  border-radius:14px;
-  padding:12px 14px;
-  margin:0 0 18px;
-  font-size:13px;
-  line-height:1.45;
-  font-weight:700;
-}
-.err:before{content:"!";width:20px;height:20px;border-radius:50%;background:#fee4e2;display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:12px;font-weight:900}
-.form-group{margin-bottom:16px}
-label{display:block;font-size:12px;font-weight:800;color:#344054;margin-bottom:7px;letter-spacing:.01em}
-.input-wrap{position:relative}
-.input-wrap svg{position:absolute;left:14px;top:50%;transform:translateY(-50%);width:18px;height:18px;color:#98a2b3;pointer-events:none}
-input{
-  width:100%;height:48px;background:#fff;border:1.5px solid #d0d5dd;color:var(--ink);
-  border-radius:14px;padding:0 14px 0 44px;font-size:14px;outline:none;font-family:inherit;
-  transition:border-color .15s,box-shadow .15s,background .15s;
-}
-input::placeholder{color:#98a2b3}
-input:focus{border-color:#2563eb;box-shadow:0 0 0 4px rgba(37,99,235,.13)}
-.form-meta{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:6px 0 18px;color:#667085;font-size:12px}
-.status{display:inline-flex;align-items:center;gap:7px;font-weight:700;color:#475467}
-.status:before{content:"";width:7px;height:7px;border-radius:50%;background:#16a34a}
-button{
-  width:100%;height:48px;border:none;border-radius:14px;
-  background:linear-gradient(135deg,#1d4ed8,#2563eb 58%,#0f766e);
-  color:#fff;font-size:14px;font-weight:850;cursor:pointer;
-  box-shadow:0 16px 28px rgba(29,78,216,.24);
-  transition:transform .15s,box-shadow .15s,filter .15s;
-}
-button:hover{filter:brightness(.98);box-shadow:0 20px 36px rgba(29,78,216,.30)}
-button:active{transform:translateY(1px)}
-.security-note{
-  margin-top:20px;
-  padding:14px 15px;
-  background:#f8fafc;
-  border:1px solid var(--line);
-  border-radius:16px;
-  color:#667085;
-  font-size:12px;
-  line-height:1.55;
-}
-.foot{margin-top:28px;color:#98a2b3;font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-weight:800;text-align:center}
-@media(max-width:900px){
-  body{padding:22px}
-  .login-shell{grid-template-columns:1fr;min-height:auto;border-radius:24px}
-  .login-info{display:none}
-  .login-area{padding:42px 24px}
-}
-@media(max-width:480px){
-  body{padding:14px}
-  .login-area{padding:30px 20px}
-  h2{font-size:24px}
-}
-</style></head>
-<body>
-<div class="login-shell">
-  <section class="login-info">
-    <div class="brand-row">
-      <div class="brand-mark">GM</div>
-      <div>
-        <div class="brand-name">Gazi Medya</div>
-        <div class="brand-sub">Kurumsal Yazılım Lisans Altyapısı</div>
-      </div>
-    </div>
-    <div class="hero">
-      <div class="eyebrow">Yönetici erişim alanı</div>
-      <h1>Lisans süreçlerinizi tek panelden yönetin.</h1>
-      <p>Ürün lisansları, müşteri kayıtları, doğrulama hareketleri ve yetkili işlemler için hazırlanmış güvenli yönetim ekranı.</p>
-    </div>
-    <div class="feature-grid">
-      <div class="feature"><strong>Merkezi Kontrol</strong><span>Tüm ürün lisanslarını tek yönetim ekranında izleyin.</span></div>
-      <div class="feature"><strong>Güvenli Doğrulama</strong><span>Donanım ID ve lisans anahtarı eşleşmelerini takip edin.</span></div>
-      <div class="feature"><strong>İşlem Geçmişi</strong><span>Panel üzerinde yapılan kritik işlemleri kayıt altında tutun.</span></div>
-      <div class="feature"><strong>Kurumsal Kullanım</strong><span>Müşteri, paket ve süre yönetimini düzenli şekilde yürütün.</span></div>
-    </div>
-  </section>
-
-  <section class="login-area">
-    <div class="card">
-      <div class="card-top">
-        <div class="secure-badge" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M12 3l7 3v5c0 4.55-2.9 8.64-7 10-4.1-1.36-7-5.45-7-10V6l7-3z" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 12.2l1.7 1.7 3.6-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </div>
-        <h2>Panele Giriş</h2>
-        <div class="sub">Lisans yönetim sistemine erişmek için yetkili kullanıcı bilgilerinizle oturum açın.</div>
-      </div>
-
-      {% if error %}<div class="err">{{ error }}</div>{% endif %}
-
-      <form method="POST">
-        <div class="form-group">
-          <label>Kullanıcı Adı</label>
-          <div class="input-wrap">
-            <svg viewBox="0 0 24 24" fill="none"><path d="M20 21a8 8 0 0 0-16 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M12 13a5 5 0 1 0 0-10 5 5 0 0 0 0 10z" stroke="currentColor" stroke-width="1.8"/></svg>
-            <input name="username" autocomplete="username" placeholder="Kullanıcı adınızı girin" required autofocus>
-          </div>
-        </div>
-        <div class="form-group">
-          <label>Şifre</label>
-          <div class="input-wrap">
-            <svg viewBox="0 0 24 24" fill="none"><path d="M7 11V8a5 5 0 0 1 10 0v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M6.5 11h11A1.5 1.5 0 0 1 19 12.5v6A1.5 1.5 0 0 1 17.5 20h-11A1.5 1.5 0 0 1 5 18.5v-6A1.5 1.5 0 0 1 6.5 11z" stroke="currentColor" stroke-width="1.8"/></svg>
-            <input name="password" type="password" autocomplete="current-password" placeholder="Şifrenizi girin" required>
-          </div>
-        </div>
-        <div class="form-meta"><span class="status">Güvenli oturum</span><span>Yetkili erişim</span></div>
-        <button type="submit">Oturum Aç</button>
-      </form>
-
-      <div class="security-note">Bu alan yalnızca yetkili kullanıcılar içindir. Giriş işlemleri sistem güvenliği kapsamında kayıt altına alınır.</div>
-      <div class="foot">GAZİ MEDYA YAZILIM &copy; LİSANS YÖNETİM PLATFORMU</div>
-    </div>
-  </section>
-</div>
-</body></html>"""
-CHANGE_PASS_HTML = """<!DOCTYPE html>
-<html lang="tr">
-<head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Şifre Değiştir</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700;900&display=swap" rel="stylesheet">
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-:root{
-  --bg:#f5f7fb;--card:#ffffff;--line:#e6eaf0;--text:#172033;--muted:#667085;
-  --brand:#1d4ed8;--brand-d:#1e40af;--ok:#067647;--ok-bg:#ecfdf3;--danger:#b42318;--danger-bg:#fff1f0;
-}
-html,body{overflow-x:hidden;min-height:100%}
-body{
-  min-height:100vh;background:
-  radial-gradient(circle at 0 0,rgba(37,99,235,.10),transparent 32%),
-  linear-gradient(180deg,#ffffff 0%,var(--bg) 100%);
-  font-family:'Roboto',Arial,sans-serif;color:var(--text);-webkit-font-smoothing:antialiased;
-}
-nav{
-  height:68px;display:flex;align-items:center;justify-content:space-between;
-  padding:0 28px;background:rgba(255,255,255,.88);backdrop-filter:blur(14px);
-  border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10;
-}
-.brand{font-weight:900;font-size:15px;color:var(--text);display:flex;align-items:center;gap:11px;letter-spacing:-.015em}
-.brand .b{
-  width:34px;height:34px;border-radius:11px;
-  background:linear-gradient(135deg,var(--brand),#2563eb);
-  display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:900;color:#fff;
-  box-shadow:0 10px 20px rgba(29,78,216,.20);
-}
-.nav-links{display:flex;align-items:center;gap:8px}
-.nav-links a{
-  color:#475467;text-decoration:none;font-size:13px;font-weight:800;
-  padding:9px 12px;border-radius:10px;transition:background .15s,color .15s;
-}
-.nav-links a:hover{background:#eef4ff;color:var(--brand-d)}
-.wrap{max-width:520px;margin:70px auto;padding:0 20px}
-.card{
-  background:var(--card);border:1px solid var(--line);border-radius:20px;padding:34px;
-  box-shadow:0 24px 70px rgba(15,23,42,.10);
-}
-h1{font-size:22px;font-weight:900;letter-spacing:-.03em;margin-bottom:6px}
-.sub{color:var(--muted);font-size:14px;line-height:1.55;margin-bottom:26px}
-.ok,.er{
-  padding:12px 14px;border-radius:12px;margin-bottom:18px;font-size:13px;font-weight:800;
-}
-.ok{background:var(--ok-bg);border:1px solid #abefc6;color:var(--ok)}
-.er{background:var(--danger-bg);border:1px solid #fecdca;color:var(--danger)}
-label{display:block;font-size:12px;font-weight:800;color:#344054;margin-bottom:7px}
-.field{margin-bottom:17px}
-input{
-  width:100%;background:#fff;border:1px solid #d0d5dd;color:var(--text);border-radius:12px;
-  padding:12px 14px;font-size:14px;outline:none;font-family:inherit;transition:border-color .15s,box-shadow .15s;
-}
-input:focus{border-color:#2563eb;box-shadow:0 0 0 4px rgba(37,99,235,.13)}
-button{
-  width:100%;border:none;border-radius:12px;padding:12px 16px;margin-top:8px;
-  background:linear-gradient(135deg,var(--brand),#2563eb);color:#fff;font-size:14px;font-weight:900;cursor:pointer;
-  box-shadow:0 12px 24px rgba(29,78,216,.20);transition:filter .15s,transform .15s;
-}
-button:hover{filter:brightness(.96)}
-button:active{transform:translateY(1px)}
-@media(max-width:620px){nav{padding:0 16px}.nav-links a{padding:8px 9px}.wrap{margin:38px auto}.card{padding:26px;border-radius:18px}}
-</style></head>
-<body>
-<nav>
-  <div class="brand"><div class="b">GM</div>Gazi Medya</div>
-  <div class="nav-links"><a href="/">Panele Dön</a><a href="/logout">Çıkış</a></div>
-</nav>
-<div class="wrap"><div class="card">
-  <h1>Şifre Değiştir</h1>
-  <div class="sub">Panel giriş şifrenizi güvenli şekilde güncelleyin.</div>
-  {% if msg %}<div class="ok">{{ msg }}</div>{% endif %}
-  {% if err %}<div class="er">{{ err }}</div>{% endif %}
-  <form method="POST">
-    <div class="field"><label>Mevcut Şifre</label><input type="password" name="current" required></div>
-    <div class="field"><label>Yeni Şifre</label><input type="password" name="new_pass" required minlength="8"></div>
-    <div class="field"><label>Yeni Şifre Tekrar</label><input type="password" name="confirm" required></div>
-    <button type="submit">Şifreyi Güncelle</button>
-  </form>
-</div></div>
-</body></html>"""
-
 PANEL_HTML = """<!DOCTYPE html>
 <html lang="tr">
 <head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script>(function(){try{var t=localStorage.getItem('gm-theme')||'light';document.documentElement.setAttribute('data-theme',t)}catch(e){document.documentElement.setAttribute('data-theme','light')}})();
+function toggleTheme(){var h=document.documentElement,t=h.getAttribute('data-theme')==='dark'?'light':'dark';h.setAttribute('data-theme',t);try{localStorage.setItem('gm-theme',t)}catch(e){}}
+function toggleNav(){document.body.classList.toggle('nav-open')}</script>
 <title>Gazi Medya Lisans Paneli</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700;900&family=Roboto+Mono:wght@500&display=swap" rel="stylesheet">
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-html,body{overflow-x:hidden;width:100%}
-:root{
-  --bg:#f5f7fb;--card:#ffffff;--line:#e6eaf0;--line2:#d0d5dd;
-  --text:#172033;--muted:#667085;--muted2:#98a2b3;
-  --brand:#1d4ed8;--brand-d:#1e40af;--brand-soft:#eff6ff;
-  --nav:#0b1220;--nav-2:#111b2f;--nav-line:rgba(255,255,255,.08);--nav-text:#d0d5dd;
-  --green:#067647;--green-bg:#ecfdf3;--green-bd:#abefc6;
-  --amber:#b54708;--amber-bg:#fffaeb;--amber-bd:#fedf89;
-  --red:#b42318;--red-bg:#fff1f0;--red-bd:#fecdca;
-  --gray:#344054;--gray-bg:#f2f4f7;--gray-bd:#d0d5dd;
-  --radius:16px;--sidebar-w:276px
-}
-html{scrollbar-color:#cbd5e1 transparent}
-::-webkit-scrollbar{height:10px;width:10px}
-::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:999px;border:2px solid transparent;background-clip:content-box}
-body{
-  background:
-    radial-gradient(circle at 70% -10%,rgba(37,99,235,.10),transparent 32%),
-    linear-gradient(180deg,#ffffff 0%,var(--bg) 260px);
-  color:var(--text);min-height:100vh;font-family:'Roboto',Arial,sans-serif;
-  -webkit-font-smoothing:antialiased;
-}
-.shell{display:flex;min-height:100vh;min-width:0}
-
-/* ── Sol Menü ────────────────────────────────────────── */
-.sidebar{
-  width:var(--sidebar-w);flex-shrink:0;
-  background:linear-gradient(180deg,var(--nav) 0%,var(--nav-2) 100%);
-  border-right:1px solid var(--nav-line);display:flex;flex-direction:column;
-  position:sticky;top:0;height:100vh;overflow-y:auto;
-  box-shadow:18px 0 45px rgba(15,23,42,.10);
-}
-.side-brand{
-  display:flex;align-items:center;gap:12px;padding:22px 20px 18px;border-bottom:1px solid var(--nav-line);
-}
-.side-brand .b{
-  width:42px;height:42px;border-radius:14px;
-  background:linear-gradient(135deg,#2563eb,#1d4ed8 58%,#0f766e);
-  display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:900;color:#fff;flex-shrink:0;
-  box-shadow:0 16px 30px rgba(37,99,235,.24);
-}
-.side-brand h1{font-size:15px;font-weight:900;letter-spacing:-.02em;color:#fff}
-.side-brand small{display:block;color:#98a2b3;font-size:11px;margin-top:3px;font-weight:500}
-.side-section{padding:14px 12px 8px}
-.side-label{
-  font-size:10px;font-weight:900;letter-spacing:.12em;text-transform:uppercase;color:#7b8798;
-  padding:13px 12px 8px;
-}
-.nav-link{
-  display:flex;align-items:center;justify-content:space-between;gap:9px;color:var(--nav-text);text-decoration:none;
-  font-size:13px;font-weight:700;padding:10px 11px;border-radius:12px;margin-bottom:4px;
-  transition:background .15s,color .15s,transform .15s;
-}
-.nav-link:hover{background:rgba(255,255,255,.07);color:#fff}
-.nav-link.on{background:rgba(37,99,235,.18);color:#fff;box-shadow:0 0 0 1px rgba(59,130,246,.20) inset}
-.nav-link .lbl{display:flex;align-items:center;gap:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.badge{
-  width:28px;height:24px;border-radius:9px;flex-shrink:0;display:flex;align-items:center;justify-content:center;
-  font-size:9.5px;font-weight:900;color:#fff;letter-spacing:-.02em;box-shadow:0 7px 14px rgba(0,0,0,.18);
-}
-.badge-all{background:#475467}.badge-hr{background:#2563eb}.badge-asc{background:#ea580c}.badge-ft{background:#039855}
-.badge-eta{background:#7c3aed}.badge-kkdik{background:#0891b2}.badge-etk{background:#d97706}.badge-etf{background:#dc2626}.badge-etd{background:#0284c7}.badge-etm{background:#0d9488}
-.nav-link .cnt{
-  background:rgba(255,255,255,.08);color:#cbd5e1;font-size:11px;font-weight:900;padding:3px 8px;border-radius:999px;flex-shrink:0;
-}
-.nav-link.on .cnt{background:#fff;color:var(--brand-d)}
-.side-spacer{flex:1}
-.side-log{padding:6px 12px 10px;border-top:1px solid var(--nav-line);margin-top:6px}
-.side-log .side-label{padding:14px 12px 10px}
-.side-log .list{max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px}
-.side-log .log-item{
-  padding:10px 11px;border-radius:13px;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.08);
-  border-left:3px solid #60a5fa;
-}
-.side-log .log-item strong{display:block;margin-bottom:4px;font-size:11px;font-weight:900;color:#fff}
-.side-log .log-item div{font-size:11px;color:#cbd5e1;margin-bottom:4px;word-break:break-word;line-height:1.4}
-.side-log .log-item small{color:#7b8798;font-size:10px}
-.side-foot{padding:12px;border-top:1px solid var(--nav-line)}
-.side-foot a{
-  display:flex;align-items:center;gap:8px;color:var(--nav-text);text-decoration:none;font-size:13px;font-weight:800;
-  padding:10px 11px;border-radius:12px;transition:background .15s,color .15s;
-}
-.side-foot a:hover{background:rgba(255,255,255,.07);color:#fff}
-
-/* ── İçerik ──────────────────────────────────────────── */
-.main{flex:1;min-width:0;padding:30px 34px 46px;max-width:100%}
-.topbar{
-  display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:22px;
-  padding:22px 24px;border:1px solid var(--line);border-radius:22px;background:rgba(255,255,255,.90);
-  box-shadow:0 18px 45px rgba(15,23,42,.06);
-}
-.topbar h2{font-size:25px;font-weight:900;letter-spacing:-.04em;margin-bottom:7px;color:#101828}
-.topbar p{color:var(--muted);font-size:13.5px;max-width:650px;line-height:1.55}
-.btn{
-  border:none;border-radius:12px;padding:10px 16px;font-size:13px;font-weight:900;cursor:pointer;color:#fff;text-decoration:none;
-  display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:filter .15s,transform .15s,box-shadow .15s;white-space:nowrap;
-  box-shadow:0 8px 18px rgba(15,23,42,.12);
-}
-.btn:hover{filter:brightness(.96);box-shadow:0 10px 22px rgba(15,23,42,.16)}
-.btn:active{transform:translateY(1px)}
-.btn-main{background:linear-gradient(135deg,var(--brand),#2563eb)}
-.btn-green{background:linear-gradient(135deg,#067647,#039855)}
-.btn-orange{background:linear-gradient(135deg,#b54708,#d97706)}
-.btn-red{background:linear-gradient(135deg,#b42318,#dc2626)}
-.btn-muted{background:linear-gradient(135deg,#475467,#667085)}
-.btn-xs{padding:7px 10px;font-size:11px;border-radius:10px;box-shadow:none}
-
-.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;margin-bottom:10px}
-.stat{
-  background:rgba(255,255,255,.92);border:1px solid var(--line);border-radius:18px;padding:16px 17px;min-width:0;
-  box-shadow:0 12px 34px rgba(15,23,42,.05);position:relative;overflow:hidden;
-}
-.stat:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:linear-gradient(180deg,var(--brand),#0f766e)}
-.stat .k{color:var(--muted);font-size:11px;margin-bottom:9px;font-weight:900;text-transform:uppercase;letter-spacing:.06em}
-.stat .v{font-size:28px;font-weight:900;letter-spacing:-.04em;color:#101828}
-.stats-note{font-size:12px;color:var(--muted);margin-bottom:22px;padding-left:2px}
-
-.card{
-  background:rgba(255,255,255,.96);border:1px solid var(--line);border-radius:20px;overflow:hidden;min-width:0;
-  box-shadow:0 20px 55px rgba(15,23,42,.07);
-}
-.card-head{
-  padding:17px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;
-  background:linear-gradient(180deg,#fff,#fbfcff);
-}
-.card-head h3{font-size:15px;font-weight:900;letter-spacing:-.01em}
-.card-body{padding:20px}
-.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
-.full{grid-column:1/-1}
-label{display:block;font-size:12px;font-weight:900;color:#344054;margin-bottom:7px}
-input,select,textarea{
-  width:100%;background:#fff;border:1px solid #d0d5dd;color:var(--text);border-radius:12px;padding:11px 13px;font-size:13px;
-  outline:none;font-family:inherit;transition:border-color .15s,box-shadow .15s;
-}
-select,option{background:#fff;color:var(--text)}
-textarea{min-height:86px;resize:vertical}
-input:focus,select:focus,textarea:focus{border-color:#2563eb;box-shadow:0 0 0 4px rgba(37,99,235,.13)}
-.actions{margin-top:17px;display:flex;justify-content:flex-end;gap:10px}
-
-.table-wrap{overflow-x:auto;max-width:100%}
-.toolbar{
-  display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:14px 20px;border-bottom:1px solid var(--line);
-  background:#fff;
-}
-.search{
-  min-width:240px;flex:1;background:#f9fafb;border:1px solid #d0d5dd;border-radius:12px;color:var(--text);
-  padding:10px 13px;font-size:13px;outline:none;
-}
-.search:focus{background:#fff;border-color:#2563eb;box-shadow:0 0 0 4px rgba(37,99,235,.13)}
-.filter-tabs{display:flex;gap:6px;flex-wrap:wrap}
-.ftab{
-  border:1px solid var(--line2);background:#fff;color:#475467;border-radius:999px;padding:8px 12px;font-size:11px;font-weight:900;cursor:pointer;
-  transition:all .15s;
-}
-.ftab:hover{background:#f8fafc;color:#1d2939}
-.ftab.on{color:#fff;background:linear-gradient(135deg,var(--brand),#2563eb);border-color:transparent;box-shadow:0 8px 18px rgba(29,78,216,.18)}
-table{width:100%;border-collapse:separate;border-spacing:0;table-layout:auto}
-th,td{padding:13px 14px;border-bottom:1px solid var(--line);text-align:left;font-size:12.5px;vertical-align:middle}
-th{
-  color:#667085;font-size:10px;letter-spacing:.07em;text-transform:uppercase;font-weight:900;background:#f8fafc;white-space:nowrap;
-  position:sticky;top:0;z-index:1;
-}
-tbody tr{transition:background .12s}
-tbody tr:hover td{background:#f6f9ff}
-td.col-id{width:52px;color:var(--muted2);font-variant-numeric:tabular-nums;font-weight:800}
-td.col-cust{max-width:190px}
-.custname{font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;color:#1d2939}
-.kbox{
-  display:inline-flex;align-items:center;gap:6px;max-width:230px;overflow:hidden;text-overflow:ellipsis;padding:7px 10px;border-radius:10px;
-  background:#f2f4f7;border:1px solid #eaecf0;font-family:'Roboto Mono',ui-monospace,Consolas,monospace;cursor:pointer;font-size:11px;
-  white-space:nowrap;transition:background .15s,border-color .15s,color .15s;
-}
-.kbox:hover{background:var(--brand-soft);border-color:#bfdbfe;color:var(--brand-d)}
-.pill{
-  display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap;
-}
-.pill::before{content:"";width:7px;height:7px;border-radius:50%;flex-shrink:0}
-.green{background:var(--green-bg);color:var(--green);border:1px solid var(--green-bd)}.green::before{background:var(--green)}
-.amber{background:var(--amber-bg);color:var(--amber);border:1px solid var(--amber-bd)}.amber::before{background:var(--amber)}
-.red{background:var(--red-bg);color:var(--red);border:1px solid var(--red-bd)}.red::before{background:var(--red)}
-.gray{background:var(--gray-bg);color:var(--gray);border:1px solid var(--gray-bd)}.gray::before{background:var(--gray)}
-.actions-row{display:flex;gap:5px;flex-wrap:nowrap;align-items:center}
-
-.modal{
-  position:fixed;inset:0;background:rgba(15,23,42,.54);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;
-  z-index:999;padding:18px;
-}
-.modal.open{display:flex}
-.modal-box{
-  width:100%;max-width:480px;background:#fff;border:1px solid rgba(255,255,255,.55);border-radius:22px;
-  box-shadow:0 30px 90px rgba(2,6,23,.35);overflow:hidden;max-height:88vh;display:flex;flex-direction:column;
-}
-.modal-head{
-  padding:18px 21px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;flex-shrink:0;
-  background:linear-gradient(180deg,#fff,#f8fafc);
-}
-.modal-head h4{font-size:15px;font-weight:900;letter-spacing:-.01em}
-.modal-close{
-  border:none;background:#f2f4f7;color:#667085;font-size:18px;cursor:pointer;width:32px;height:32px;border-radius:10px;line-height:1;
-}
-.modal-close:hover{background:#e4e7ec;color:#101828}
-.modal-body{padding:21px;overflow-y:auto}
-.info-section{margin:16px 0 6px;padding-top:14px;border-top:1px solid var(--line);font-size:11px;font-weight:900;color:#667085;text-transform:uppercase;letter-spacing:.08em}
-.info-section:first-child{margin-top:0;padding-top:0;border-top:none}
-.info-row{display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid var(--line);font-size:13px}
-.info-row:last-child{border-bottom:none}
-.info-row .ik{color:var(--muted);font-weight:900;flex-shrink:0}
-.info-row .iv{text-align:right;font-weight:800;word-break:break-word;color:#1d2939}
-.toast{
-  position:fixed;right:22px;bottom:22px;z-index:1200;background:#101828;color:#fff;padding:11px 16px;border-radius:12px;font-size:13px;font-weight:900;
-  opacity:0;transform:translateY(10px);transition:.2s;pointer-events:none;box-shadow:0 18px 40px rgba(15,23,42,.24);
-}
-.toast.show{opacity:1;transform:translateY(0)}
-.note{font-size:12px;color:var(--muted);font-weight:800}
-@media(max-width:1280px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.actions-row{flex-wrap:wrap}}
-@media(max-width:980px){.sidebar{display:none}.main{padding:20px}}
-@media(max-width:740px){.main{padding:16px}.topbar{padding:18px}.stats{grid-template-columns:minmax(0,1fr)}.form-grid{grid-template-columns:minmax(0,1fr)}.search{min-width:100%}.toolbar{align-items:stretch}.filter-tabs{width:100%}.ftab{flex:1}.actions{flex-direction:column}.actions .btn{width:100%}}
-.notice{padding:12px 16px;border-radius:12px;margin-bottom:16px;font-size:13px;font-weight:800;line-height:1.5}.notice.ok{background:#ecfdf3;border:1px solid #abefc6;color:#067647}.notice.er{background:#fff1f0;border:1px solid #fecdca;color:#b42318}.notice.wn{background:#fffaeb;border:1px solid #fedf89;color:#b54708}
-</style></head>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>__CSS__</style></head>
 <body>
 <div class="shell">
+  <div class="scrim" onclick="toggleNav()"></div>
   <aside class="sidebar">
     <div class="side-brand">
       <div class="b">GM</div>
@@ -1434,21 +892,6 @@ td.col-cust{max-width:190px}
     </div>
     {{ nav_admin('') }}
     <div class="side-spacer"></div>
-    <div class="side-log">
-      <div class="side-label">Son İşlemler</div>
-      <a href="/audit-log" class="nav-link" style="margin:0 0 8px 0"><span class="lbl"><span class="badge badge-all">TÜM</span>Tüm geçmişi aç</span></a>
-      <div class="list">
-        {% for lg in logs %}
-        <div class="log-item">
-          <strong>{{ lg.action }}</strong>
-          <div>{{ lg.detail or '-' }}</div>
-          <small>{{ lg.created_at }}</small>
-        </div>
-        {% else %}
-        <div class="log-item">Kayıt yok.</div>
-        {% endfor %}
-      </div>
-    </div>
     <div class="side-foot">
       <a href="/change-password">Şifre Değiştir</a>
       <a href="/logout">Çıkış Yap</a>
@@ -1456,6 +899,11 @@ td.col-cust{max-width:190px}
   </aside>
 
   <main class="main">
+    <div class="appbar">
+      <button class="icon-btn menu-btn" type="button" onclick="toggleNav()" aria-label="Menüyü aç"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <div class="crumb">Lisanslar</div>
+      <div class="appbar-r"><button class="icon-btn" type="button" onclick="toggleTheme()" aria-label="Temayı değiştir" title="Açık / koyu tema"><svg class="i-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="i-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button></div>
+    </div>
     {% if db_warn %}<div class="notice er">{{ db_warn }}</div>{% endif %}
     <div class="topbar">
       <div>
@@ -1470,8 +918,8 @@ td.col-cust{max-width:190px}
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <a class="btn btn-muted" href="/audit-log">İşlem Geçmişi</a>
-        <button class="btn btn-green" type="button" onclick="exportLicenses()">Excel'e Aktar</button>
-        <button class="btn btn-main" type="button" onclick="openM('yeniLisans')">+ Yeni Lisans Ekle</button>
+        <button class="btn btn-green" type="button" onclick="exportLicenses()">Excel'e aktar</button>
+        <button class="btn btn-main" type="button" onclick="openM('yeniLisans')">Yeni lisans ekle</button>
       </div>
     </div>
 
@@ -1506,7 +954,7 @@ td.col-cust{max-width:190px}
         <table>
           <thead>
             <tr>
-              <th>ID</th><th>Müşteri</th><th>HW ID</th><th>Lisans Anahtarı</th><th>Durum</th><th>İşlemler</th>
+              <th>ID</th><th>Müşteri</th><th>Lisans anahtarı</th><th>Kalan süre</th><th>Durum</th><th>İşlemler</th>
             </tr>
           </thead>
           <tbody>
@@ -1515,9 +963,9 @@ td.col-cust{max-width:190px}
             {% set status = 'revoked' if l.is_revoked else ('expired' if is_exp else 'active') %}
             <tr data-s="{{ status }}" data-q="{{ ((l.customer_name or '')~' '~(l.customer_email or '')~' '~(l.customer_phone or '')~' '~(l.license_key or '')~' '~(l.hw_id or '')~' '~(l.notes or '')~' '~(l.package or ''))|lower }}">
               <td class="col-id">{{ l.id }}</td>
-              <td class="col-cust"><span class="custname" title="{{ l.customer_name or '-' }}">{{ l.customer_name or '-' }}</span></td>
-              <td><span class="kbox" onclick="copyText('{{ l.hw_id }}')" title="Kopyala">{{ l.hw_id }}</span></td>
+              <td class="col-cust"><span class="custname" title="{{ l.customer_name or '-' }}">{{ l.customer_name or '-' }}</span><span class="subhw" onclick="copyText('{{ l.hw_id }}')" title="Donanım ID. Kopyalamak için tıklayın">{{ l.hw_id }}</span></td>
               <td><span class="kbox" onclick="copyText('{{ l.license_key }}')" title="Kopyala">{{ l.license_key }}</span></td>
+              <td><div class="exp {{ l.tone }}"><span class="exp-bar"><i style="width:{{ l.pct }}%"></i></span><span class="exp-t">{{ l.exp_text }}</span></div></td>
               <td>
                 {% if l.is_revoked %}<span class="pill red">İptal</span>
                 {% elif is_exp %}<span class="pill amber">Dolmuş</span>
@@ -1542,7 +990,7 @@ td.col-cust{max-width:190px}
               </td>
             </tr>
             {% else %}
-            <tr><td colspan="6" style="padding:32px;color:var(--muted)">Henüz lisans kaydı yok.</td></tr>
+            <tr><td colspan="7" class="empty">Henüz lisans yok. Sağ üstten “Yeni lisans ekle” ile ilk lisansı oluşturun.</td></tr>
             {% endfor %}
           </tbody>
         </table>
@@ -1728,19 +1176,16 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelect
 AUDIT_HTML = """<!DOCTYPE html>
 <html lang="tr">
 <head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script>(function(){try{var t=localStorage.getItem('gm-theme')||'light';document.documentElement.setAttribute('data-theme',t)}catch(e){document.documentElement.setAttribute('data-theme','light')}})();
+function toggleTheme(){var h=document.documentElement,t=h.getAttribute('data-theme')==='dark'?'light':'dark';h.setAttribute('data-theme',t);try{localStorage.setItem('gm-theme',t)}catch(e){}}
+function toggleNav(){document.body.classList.toggle('nav-open')}</script>
 <title>İşlem Geçmişi | Gazi Medya Lisans Paneli</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700;900&family=Roboto+Mono:wght@500&display=swap" rel="stylesheet">
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-html,body{overflow-x:hidden;width:100%}
-:root{--bg:#f5f7fb;--card:#ffffff;--line:#e5e7eb;--line2:#cbd5e1;--text:#111827;--muted:#64748b;--muted2:#94a3b8;--nav:#0f172a;--nav2:#111c33;--nav-line:#233150;--accent:#2563eb;--accent-d:#1d4ed8;--accent-bg:#eff6ff;--green:#15803d;--green-bg:#ecfdf5;--amber:#b45309;--amber-bg:#fffbeb;--red:#b91c1c;--red-bg:#fef2f2;--radius:14px;--sidebar-w:268px}
-body{background:var(--bg);color:var(--text);min-height:100vh;font-family:'Roboto',Arial,sans-serif;-webkit-font-smoothing:antialiased}.shell{display:flex;min-height:100vh;min-width:0}.sidebar{width:var(--sidebar-w);flex-shrink:0;background:linear-gradient(180deg,var(--nav),var(--nav2));border-right:1px solid var(--nav-line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow-y:auto}.side-brand{display:flex;align-items:center;gap:12px;padding:22px 18px 18px}.side-brand .b{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#60a5fa,#2563eb);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:900;color:#fff}.side-brand h1{font-size:14px;font-weight:900;color:#fff}.side-brand small{display:block;color:#93a4bd;font-size:11px;margin-top:2px}.side-section{padding:8px 12px 4px}.side-label{font-size:10px;font-weight:900;letter-spacing:.11em;text-transform:uppercase;color:#74849d;padding:12px 12px 8px}.nav-link{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#dbeafe;text-decoration:none;font-size:12.5px;font-weight:700;padding:9px 10px;border-radius:10px;margin-bottom:3px;transition:background .12s,color .12s}.nav-link:hover{background:rgba(255,255,255,.07)}.nav-link.on{background:#fff;color:#1e3a8a}.nav-link .lbl{display:flex;align-items:center;gap:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.badge{min-width:24px;height:22px;border-radius:7px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:900;color:#fff}.badge-all{background:#475569}.badge-hr{background:#2563eb}.badge-asc{background:#ea580c}.badge-ft{background:#16a34a}.badge-eta{background:#7c3aed}.badge-kkdik{background:#0891b2}.badge-etk{background:#d97706}.badge-etf{background:#dc2626}.badge-etd{background:#0284c7}.badge-etm{background:#0d9488}.nav-link .cnt{background:rgba(255,255,255,.10);color:#cbd5e1;font-size:10px;font-weight:900;padding:2px 7px;border-radius:999px}.nav-link.on .cnt{background:#dbeafe;color:#1d4ed8}.side-spacer{flex:1}.side-foot{padding:12px;border-top:1px solid var(--nav-line)}.side-foot a{display:flex;align-items:center;gap:8px;color:#dbeafe;text-decoration:none;font-size:12.5px;font-weight:700;padding:9px 10px;border-radius:10px}.side-foot a:hover{background:rgba(255,255,255,.07)}.main{flex:1;min-width:0;padding:28px 32px 42px;max-width:100%}.topbar{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:20px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:22px 24px;box-shadow:0 10px 30px rgba(15,23,42,.04)}.topbar h2{font-size:24px;font-weight:900;letter-spacing:-.03em;margin-bottom:7px}.topbar p{color:var(--muted);font-size:13.5px;max-width:720px;line-height:1.55}.btn{border:none;border-radius:10px;padding:10px 15px;font-size:13px;font-weight:900;cursor:pointer;color:#fff;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:filter .12s,transform .12s;white-space:nowrap}.btn:hover{filter:brightness(.95)}.btn:active{transform:translateY(1px)}.btn-main{background:var(--accent)}.btn-muted{background:#475569}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:18px}.stat{background:#fff;border:1px solid var(--line);border-radius:16px;padding:17px 18px;min-width:0;box-shadow:0 10px 30px rgba(15,23,42,.035)}.stat .k{color:var(--muted);font-size:11px;margin-bottom:9px;font-weight:900;text-transform:uppercase;letter-spacing:.05em}.stat .v{font-size:28px;font-weight:900;letter-spacing:-.03em}.card{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden;min-width:0;box-shadow:0 10px 30px rgba(15,23,42,.04)}.card-head{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px}.card-head h3{font-size:15px;font-weight:900}.note{font-size:12px;color:var(--muted)}.filters{display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:10px;padding:16px 20px;border-bottom:1px solid var(--line);align-items:end}label{display:block;font-size:11.5px;font-weight:900;color:#334155;margin-bottom:6px}input,select{width:100%;background:#fff;border:1.5px solid #cbd5e1;color:var(--text);border-radius:10px;padding:10px 12px;font-size:13px;outline:none;font-family:inherit}input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 4px rgba(37,99,235,.12)}.table-wrap{overflow-x:auto;max-width:100%}table{width:100%;border-collapse:collapse;table-layout:auto}th,td{padding:12px 14px;border-bottom:1px solid var(--line);text-align:left;font-size:12px;vertical-align:top}th{color:var(--muted);font-size:10px;letter-spacing:.06em;text-transform:uppercase;font-weight:900;background:#f8fafc;white-space:nowrap}tbody tr:hover td{background:#f8fafc}.mono{font-family:'Roboto Mono',ui-monospace,Consolas,monospace;font-size:11px}.detail{max-width:420px;line-height:1.45;color:#334155}.path{max-width:220px;word-break:break-word;color:#475569}.ua{max-width:280px;word-break:break-word;color:#64748b;font-size:11px}.pill{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:999px;font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}.pill::before{content:"";width:6px;height:6px;border-radius:50%;flex-shrink:0}.p-green{background:var(--green-bg);color:var(--green)}.p-green::before{background:var(--green)}.p-amber{background:var(--amber-bg);color:var(--amber)}.p-amber::before{background:var(--amber)}.p-red{background:var(--red-bg);color:var(--red)}.p-red::before{background:var(--red)}.p-blue{background:var(--accent-bg);color:var(--accent-d)}.p-blue::before{background:var(--accent)}.pagination{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:16px 20px}.pagination .page-text{font-size:12.5px;color:var(--muted);font-weight:700}.pagination .pager{display:flex;gap:8px}.empty{padding:36px;color:var(--muted);text-align:center}@media(max-width:1180px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.filters{grid-template-columns:1fr 1fr}}@media(max-width:980px){.sidebar{display:none}.main{padding:20px}}@media(max-width:700px){.main{padding:14px}.stats{grid-template-columns:1fr}.filters{grid-template-columns:1fr}.topbar{padding:18px}.btn{width:100%}.topbar>div:last-child{width:100%}}
-.notice{padding:12px 16px;border-radius:12px;margin-bottom:16px;font-size:13px;font-weight:800;line-height:1.5}.notice.ok{background:#ecfdf3;border:1px solid #abefc6;color:#067647}.notice.er{background:#fff1f0;border:1px solid #fecdca;color:#b42318}.notice.wn{background:#fffaeb;border:1px solid #fedf89;color:#b54708}
-</style></head>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>__CSS__</style></head>
 <body>
 <div class="shell">
+  <div class="scrim" onclick="toggleNav()"></div>
   <aside class="sidebar">
     <div class="side-brand"><div class="b">GM</div><div><h1>Gazi Medya</h1><small>Lisans Paneli</small></div></div>
     <div class="side-section">
@@ -1753,6 +1198,11 @@ body{background:var(--bg);color:var(--text);min-height:100vh;font-family:'Roboto
   </aside>
 
   <main class="main">
+    <div class="appbar">
+      <button class="icon-btn menu-btn" type="button" onclick="toggleNav()" aria-label="Menüyü aç"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <div class="crumb">İşlem geçmişi</div>
+      <div class="appbar-r"><button class="icon-btn" type="button" onclick="toggleTheme()" aria-label="Temayı değiştir" title="Açık / koyu tema"><svg class="i-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="i-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button></div>
+    </div>
     {% if db_warn %}<div class="notice er">{{ db_warn }}</div>{% endif %}
     <div class="topbar">
       <div>
@@ -1821,6 +1271,38 @@ body{background:var(--bg);color:var(--text);min-height:100vh;font-family:'Roboto
 </body></html>"""
 
 
+def _decorate(rows):
+    now = datetime.now()
+    out = []
+    for r in rows:
+        d = dict(r)
+        tone, pct, txt = "ok", 100, ""
+        try:
+            exp = datetime.fromisoformat(d["expires_at"])
+            try:
+                iss = datetime.fromisoformat(d.get("issued_at") or d["expires_at"])
+            except Exception:
+                iss = exp - timedelta(days=365)
+            total = max((exp - iss).total_seconds(), 86400)
+            left = (exp - now).total_seconds()
+            days = int(left // 86400)
+            if d.get("is_revoked"):
+                tone, pct, txt = "bad", 0, "İptal"
+            elif left <= 0:
+                tone, pct, txt = "bad", 0, "Doldu"
+            elif days > 3000:
+                tone, pct, txt = "none", 100, "Süresiz"
+            else:
+                pct = max(3, min(100, round(left / total * 100)))
+                tone = "warn" if days <= 30 else "ok"
+                txt = f"{days} gün"
+        except Exception:
+            tone, pct, txt = "none", 0, "-"
+        d["tone"], d["pct"], d["exp_text"] = tone, pct, txt
+        out.append(d)
+    return out
+
+
 # ══ Ürün yönetimi, yedek, içe aktarma ═════════════════════════════════════════
 _NAV_MACROS = """{% macro nav_products(prod_filter, stats, products) %}
       <a href="/?product=all" class="nav-link {{ 'on' if prod_filter=='all' else '' }}"><span class="lbl"><span class="badge badge-all">TÜM</span>Tümü</span><span class="cnt">{{ stats.total }}</span></a>
@@ -1838,14 +1320,324 @@ _NAV_MACROS = """{% macro nav_products(prod_filter, stats, products) %}
 {% endmacro %}
 """
 
+_CSS = r""":root{
+  color-scheme:light;
+  --bg:#f3f5f7;--surface:#ffffff;--surface-2:#f8fafb;--line:#e1e6eb;--line-2:#cdd6dd;
+  --ink:#0e1a24;--muted:#5d6e7c;--muted-2:#8795a2;
+  --accent:#0a6c74;--accent-2:#085860;--accent-soft:#e1f1f2;--on-accent:#ffffff;
+  --ok:#1a7f4b;--ok-soft:#e6f5ec;--warn:#b25e06;--warn-soft:#fdf1df;--bad:#c2332f;--bad-soft:#fcebea;--info:#2563b8;--info-soft:#e8f0fb;
+  --rail:#0e1a24;--rail-hover:rgba(255,255,255,.06);--rail-line:rgba(255,255,255,.09);--rail-text:#a6b5c1;--rail-strong:#f2f6f9;--rail-accent:#4fd1d6;
+  --r1:6px;--r2:10px;--r3:14px;
+  --font:'IBM Plex Sans','Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif;
+  --mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Consolas,monospace;
+  --pop:0 24px 70px rgba(8,18,28,.30);
+  --sidebar-w:264px;
+}
+[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0a1117;--surface:#111b23;--surface-2:#15212b;--line:#21303b;--line-2:#2d3f4d;
+  --ink:#e7eef3;--muted:#93a4b2;--muted-2:#6b7d8b;
+  --accent:#4fd1d6;--accent-2:#7fe0e4;--accent-soft:rgba(79,209,214,.12);--on-accent:#04242a;
+  --ok:#4cd08a;--ok-soft:rgba(76,208,138,.12);--warn:#f0a13a;--warn-soft:rgba(240,161,58,.13);--bad:#ff7d76;--bad-soft:rgba(255,125,118,.13);--info:#7db3ff;--info-soft:rgba(125,179,255,.13);
+  --rail:#070d12;--pop:0 24px 70px rgba(0,0,0,.65);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-text-size-adjust:100%;scrollbar-color:var(--line-2) transparent}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:14px;line-height:1.5;min-height:100vh;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+::-webkit-scrollbar{height:10px;width:10px}::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:99px;border:2px solid transparent;background-clip:content-box}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+a{color:inherit}
+
+/* ── Kenar menü (iki temada da koyu) ── */
+.shell{display:flex;min-height:100vh;min-width:0}
+.sidebar{width:var(--sidebar-w);flex-shrink:0;background:var(--rail);color:var(--rail-text);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow-y:auto;z-index:40}
+.side-brand{display:flex;align-items:center;gap:12px;padding:22px 20px 18px}
+.side-brand .b{width:34px;height:34px;border-radius:9px;background:var(--rail-accent);color:#062a2e;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;letter-spacing:-.02em;flex-shrink:0}
+.side-brand h1{font-size:15px;font-weight:600;color:var(--rail-strong);letter-spacing:-.01em;line-height:1.2}
+.side-brand small{display:block;color:var(--rail-text);font-size:12px;margin-top:1px;opacity:.8}
+.side-section{padding:6px 12px 6px}
+.side-label{font-size:12px;font-weight:500;color:var(--rail-text);opacity:.65;padding:12px 10px 6px}
+.nav-link{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--rail-text);text-decoration:none;font-size:13.5px;font-weight:450;padding:8px 10px;border-radius:var(--r1);margin-bottom:1px;position:relative;transition:background .12s,color .12s}
+.nav-link:hover{background:var(--rail-hover);color:var(--rail-strong)}
+.nav-link.on{background:rgba(79,209,214,.12);color:var(--rail-strong);font-weight:500}
+.nav-link.on::before{content:"";position:absolute;left:-12px;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--rail-accent)}
+.nav-link .lbl{display:flex;align-items:center;gap:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.badge{width:9px;height:9px;border-radius:3px;flex-shrink:0;font-size:0;color:transparent;background:#64788a;display:inline-block;overflow:hidden}
+.badge-all{background:transparent;border:1.5px solid var(--rail-text);opacity:.8}
+.nav-link .cnt{font-size:12px;color:var(--rail-text);opacity:.8;font-variant-numeric:tabular-nums}
+.nav-link.on .cnt{color:var(--rail-accent);opacity:1}
+.side-spacer{flex:1}
+.side-log{padding:8px 12px 10px;border-top:1px solid var(--rail-line);margin-top:8px}
+.side-log .side-label{padding:10px 10px 6px}
+.side-log .list{max-height:240px;overflow-y:auto;display:flex;flex-direction:column}
+.side-log .log-item{padding:8px 10px;border-top:1px solid var(--rail-line);font-size:12px;line-height:1.4}
+.side-log .log-item:first-child{border-top:0}
+.side-log .log-item strong{display:block;font-weight:500;color:var(--rail-strong);font-size:12px}
+.side-log .log-item div{color:var(--rail-text);word-break:break-word;margin-top:1px}
+.side-log .log-item small{color:var(--rail-text);opacity:.55;font-size:11px}
+.side-foot{padding:10px 12px 14px;border-top:1px solid var(--rail-line)}
+.side-foot a{display:flex;align-items:center;gap:8px;color:var(--rail-text);text-decoration:none;font-size:13px;padding:8px 10px;border-radius:var(--r1)}
+.side-foot a:hover{background:var(--rail-hover);color:var(--rail-strong)}
+.scrim{display:none}
+
+/* ── İçerik ── */
+.main{flex:1;min-width:0;padding:0 40px 56px;max-width:100%}
+.appbar{display:flex;align-items:center;gap:12px;height:56px;border-bottom:1px solid var(--line);margin:0 -40px 28px;padding:0 40px;position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px)}
+.crumb{font-size:13px;color:var(--muted);font-weight:500}
+.appbar-r{margin-left:auto;display:flex;gap:6px}
+.icon-btn{width:34px;height:34px;border-radius:var(--r1);border:1px solid var(--line);background:var(--surface);color:var(--muted);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:color .12s,border-color .12s,background .12s}
+.icon-btn:hover{color:var(--ink);border-color:var(--line-2)}
+.menu-btn{display:none}
+.i-sun{display:none}[data-theme="dark"] .i-sun{display:block}[data-theme="dark"] .i-moon{display:none}
+.topbar{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap;margin-bottom:24px;background:none;border:0;padding:0;box-shadow:none}
+.topbar h2{font-size:28px;line-height:1.15;font-weight:600;letter-spacing:-.025em;color:var(--ink);margin-bottom:6px}
+.topbar p{color:var(--muted);font-size:14px;max-width:640px;line-height:1.55}
+.topbar>div:last-child{display:flex;gap:8px;flex-wrap:wrap}
+
+/* ── Düğmeler ── */
+.btn{border:1px solid transparent;border-radius:var(--r1);padding:0 14px;height:36px;font-family:inherit;font-size:13.5px;font-weight:500;cursor:pointer;color:var(--ink);text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}
+.btn:active{transform:translateY(1px)}
+.btn-main{background:var(--accent);color:var(--on-accent)}
+.btn-main:hover{background:var(--accent-2)}
+.btn-muted{background:var(--surface);border-color:var(--line-2);color:var(--ink)}
+.btn-muted:hover{background:var(--surface-2)}
+.btn-green{background:var(--surface);border-color:var(--line-2);color:var(--ink)}
+.btn-green:hover{background:var(--ok-soft);border-color:var(--ok);color:var(--ok)}
+.btn-orange{background:var(--warn-soft);color:var(--warn);border-color:transparent}
+.btn-orange:hover{border-color:var(--warn)}
+.btn-red{background:var(--bad-soft);color:var(--bad);border-color:transparent}
+.btn-red:hover{border-color:var(--bad)}
+.btn-xs{height:28px;padding:0 9px;font-size:12.5px;background:transparent;border-color:transparent;color:var(--muted)}
+.btn-xs:hover{background:var(--surface-2);color:var(--ink);border-color:var(--line)}
+.btn-xs.btn-green:hover{color:var(--ok);background:var(--ok-soft);border-color:transparent}
+.btn-xs.btn-main:hover{color:var(--accent);background:var(--accent-soft);border-color:transparent}
+.btn-xs.btn-orange{background:transparent;color:var(--muted)}.btn-xs.btn-orange:hover{color:var(--warn);background:var(--warn-soft);border-color:transparent}
+.btn-xs.btn-red{background:transparent;color:var(--muted)}.btn-xs.btn-red:hover{color:var(--bad);background:var(--bad-soft);border-color:transparent}
+.btn-xs.btn-muted{background:transparent;border-color:transparent}.btn-xs.btn-muted:hover{background:var(--surface-2);border-color:var(--line)}
+
+/* ── Özet şeridi ── */
+.stats{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;background:var(--surface);border:1px solid var(--line);border-radius:var(--r3);overflow:hidden;margin-bottom:10px}
+.stat{padding:16px 20px;border-right:1px solid var(--line);min-width:0;background:none;border-radius:0;box-shadow:none}
+.stat:last-child{border-right:0}
+.stat .k{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px;margin-bottom:6px;font-weight:450;text-transform:none;letter-spacing:0}
+.stat .k::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--muted-2)}
+.stat:nth-child(2) .k::before{background:var(--ok)}.stat:nth-child(3) .k::before{background:var(--warn)}.stat:nth-child(4) .k::before{background:var(--bad)}.stat:nth-child(5) .k::before{background:var(--info)}
+.stat .v{font-size:28px;font-weight:500;letter-spacing:-.03em;line-height:1.1;color:var(--ink)}
+.stats-note{font-size:12.5px;color:var(--muted);margin-bottom:24px}
+
+/* ── Yüzey (tablo vb.) ── */
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r3);overflow:hidden;min-width:0;box-shadow:none}
+.card-head{padding:14px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;background:none}
+.card-head h3{font-size:15px;font-weight:600;letter-spacing:-.01em}
+.card-body{padding:20px}
+.note{font-size:13px;color:var(--muted);font-weight:400}
+.toolbar{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px 20px;border-bottom:1px solid var(--line);background:none}
+.search{min-width:240px;flex:1;max-width:460px;height:36px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r1);color:var(--ink);padding:0 12px;font-size:13.5px;font-family:inherit;outline:none;transition:border-color .12s,box-shadow .12s}
+.search:focus{background:var(--surface);border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.filter-tabs{display:flex;gap:2px;flex-wrap:wrap;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r1);padding:2px}
+.ftab{border:0;background:transparent;color:var(--muted);border-radius:5px;padding:0 12px;height:30px;font-size:13px;font-weight:500;font-family:inherit;cursor:pointer;transition:background .12s,color .12s}
+.ftab:hover{color:var(--ink)}
+.ftab.on{background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+.table-wrap{overflow-x:auto;max-width:100%}
+table{width:100%;border-collapse:collapse}
+th,td{padding:12px 16px;border-bottom:1px solid var(--line);text-align:left;font-size:13.5px;vertical-align:middle}
+th{color:var(--muted);font-size:12.5px;font-weight:500;background:var(--surface-2);white-space:nowrap;text-transform:none;letter-spacing:0;position:sticky;top:0}
+tbody tr:last-child td{border-bottom:0}
+tbody tr{transition:background .1s}
+tbody tr:hover td{background:var(--surface-2)}
+td.col-id{width:48px;color:var(--muted-2);font-variant-numeric:tabular-nums}
+td.col-cust{max-width:280px}
+.subhw{display:block;font-family:var(--mono);font-size:11.5px;color:var(--muted-2);cursor:pointer;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.subhw:hover{color:var(--accent)}
+.custname{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;color:var(--ink)}
+.kbox{display:inline-flex;align-items:center;max-width:250px;overflow:hidden;text-overflow:ellipsis;padding:4px 8px;border-radius:var(--r1);background:var(--surface-2);border:1px solid var(--line);font-family:var(--mono);font-size:12px;cursor:pointer;white-space:nowrap;color:var(--ink);transition:border-color .12s,color .12s}
+.kbox:hover{border-color:var(--accent);color:var(--accent)}
+.empty{padding:44px 20px;color:var(--muted);text-align:center}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:0;border:0;background:none;font-size:13px;font-weight:500;white-space:nowrap;text-transform:none;letter-spacing:0}
+.pill::before{content:"";width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.green{color:var(--ok)}.green::before{background:var(--ok)}
+.amber{color:var(--warn)}.amber::before{background:var(--warn)}
+.red{color:var(--bad)}.red::before{background:var(--bad)}
+.gray{color:var(--muted)}.gray::before{background:var(--muted-2)}
+.actions-row{display:flex;gap:0;flex-wrap:nowrap;align-items:center}
+.actions-row .btn-xs{padding:0 7px}
+td:last-child{padding-right:12px}
+.actions-row form{display:inline}
+
+/* kalan süre çubuğu */
+.exp{display:flex;align-items:center;gap:10px;min-width:128px}
+.exp-bar{flex:1;height:5px;border-radius:99px;background:var(--line);overflow:hidden;min-width:48px}
+.exp-bar i{display:block;height:100%;border-radius:99px;background:var(--ok)}
+.exp.warn .exp-bar i{background:var(--warn)}.exp.bad .exp-bar i{background:var(--bad)}.exp.none .exp-bar i{background:var(--muted-2)}
+.exp-t{font-size:12.5px;color:var(--muted);white-space:nowrap;min-width:58px;text-align:right}
+.exp.warn .exp-t{color:var(--warn);font-weight:500}.exp.bad .exp-t{color:var(--bad);font-weight:500}
+
+/* ── Form ── */
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.full{grid-column:1/-1}
+label{display:block;font-size:13px;font-weight:500;color:var(--ink);margin-bottom:6px}
+input,select,textarea{width:100%;background:var(--surface);border:1px solid var(--line-2);color:var(--ink);border-radius:var(--r1);padding:0 12px;height:38px;font-size:14px;outline:none;font-family:inherit;transition:border-color .12s,box-shadow .12s}
+textarea{height:auto;min-height:88px;padding:10px 12px;resize:vertical;line-height:1.5}
+select{appearance:auto}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+input[type=checkbox]{width:auto;height:auto;accent-color:var(--accent)}
+input[type=file]{height:auto;padding:8px 10px}
+input[type=color]{padding:3px}
+textarea.code{font-family:var(--mono);font-size:12.5px;min-height:150px}
+.mini{font-size:12.5px;color:var(--muted);line-height:1.55;margin-top:6px}
+.actions{margin-top:18px;display:flex;justify-content:flex-end;gap:8px}
+.notice{padding:12px 16px;border-radius:var(--r2);margin-bottom:18px;font-size:13.5px;font-weight:450;line-height:1.5;border:1px solid transparent}
+.notice.ok{background:var(--ok-soft);color:var(--ok)}
+.notice.er{background:var(--bad-soft);color:var(--bad)}
+.notice.wn{background:var(--warn-soft);color:var(--warn)}
+
+/* ── Pencereler: yalnızca tıklamaya yanıt veren hareket ── */
+.modal{position:fixed;inset:0;background:rgba(6,14,22,.5);backdrop-filter:blur(4px);display:none;align-items:center;justify-content:center;z-index:999;padding:18px}
+.modal.open{display:flex}
+.modal-box{width:100%;max-width:480px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r3);box-shadow:var(--pop);overflow:hidden;max-height:88vh;display:flex;flex-direction:column;animation:pop .16s ease-out}
+@keyframes pop{from{transform:translateY(8px);opacity:0}to{transform:none;opacity:1}}
+.modal-head{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
+.modal-head h4{font-size:15px;font-weight:600;letter-spacing:-.01em}
+.modal-close{border:0;background:transparent;color:var(--muted);font-size:20px;cursor:pointer;width:30px;height:30px;border-radius:var(--r1);line-height:1}
+.modal-close:hover{background:var(--surface-2);color:var(--ink)}
+.modal-body{padding:20px;overflow-y:auto}
+.modal-body label{margin-top:12px}.modal-body label:first-child{margin-top:0}
+.info-section{margin:18px 0 4px;padding-top:14px;border-top:1px solid var(--line);font-size:13px;font-weight:600;color:var(--ink)}
+.info-section:first-child{margin-top:0;padding-top:0;border-top:none}
+.info-row{display:flex;justify-content:space-between;gap:16px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+.info-row:last-child{border-bottom:none}
+.info-row .ik{color:var(--muted);flex-shrink:0}
+.info-row .iv{text-align:right;word-break:break-word;font-weight:500}
+.toast{position:fixed;right:24px;bottom:24px;z-index:1200;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:var(--r2);font-size:13.5px;font-weight:500;opacity:0;transform:translateY(8px);transition:.18s;pointer-events:none}
+.toast.show{opacity:1;transform:none}
+
+/* ── İşlem geçmişi ── */
+.filters{display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line);align-items:end}
+.mono{font-family:var(--mono);font-size:12px}
+.detail{max-width:420px;line-height:1.45;color:var(--ink)}
+.path{max-width:220px;word-break:break-word;color:var(--muted)}
+.ua{max-width:280px;word-break:break-word;color:var(--muted-2);font-size:12px}
+.pill.p-green{color:var(--ok)}.pill.p-green::before{background:var(--ok)}
+.pill.p-amber{color:var(--warn)}.pill.p-amber::before{background:var(--warn)}
+.pill.p-red{color:var(--bad)}.pill.p-red::before{background:var(--bad)}
+.pill.p-blue{color:var(--info)}.pill.p-blue::before{background:var(--info)}
+.pagination{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:14px 20px;border-top:1px solid var(--line)}
+.pagination .page-text{font-size:13px;color:var(--muted)}
+.pagination .pager{display:flex;gap:8px}
+
+@media(max-width:1180px){.stats{grid-auto-flow:row;grid-template-columns:repeat(2,1fr)}.stat{border-bottom:1px solid var(--line)}.filters{grid-template-columns:1fr 1fr}}
+@media(max-width:980px){
+  .sidebar{position:fixed;left:0;top:0;bottom:0;transform:translateX(-100%);transition:transform .2s ease}
+  body.nav-open .sidebar{transform:none;box-shadow:var(--pop)}
+  body.nav-open .scrim{display:block;position:fixed;inset:0;background:rgba(6,14,22,.5);z-index:30}
+  .menu-btn{display:inline-flex}
+  .main{padding:0 20px 40px}.appbar{margin:0 -20px 22px;padding:0 20px}
+}
+@media(max-width:740px){.stats{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}.filters{grid-template-columns:1fr}.topbar h2{font-size:24px}.search{min-width:100%;max-width:none}.filter-tabs{width:100%}.ftab{flex:1}.actions{flex-direction:column}.actions .btn{width:100%}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+"""
+PANEL_HTML = PANEL_HTML.replace("__CSS__", _CSS)
+AUDIT_HTML = AUDIT_HTML.replace("__CSS__", _CSS)
+_AUTH_HEAD = ('<!DOCTYPE html>\n<html lang="tr">\n<head>\n<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+  '<script>(function(){try{var t=localStorage.getItem(\'gm-theme\')||\'light\';document.documentElement.setAttribute(\'data-theme\',t)}catch(e){document.documentElement.setAttribute(\'data-theme\',\'light\')}})();</script>'
+  '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+  '<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">\n'
+  '<title>__TITLE__ | Gazi Medya</title>\n<style>' + _CSS + """
+body.auth{display:block}
+.auth-shell{min-height:100vh;display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr)}
+.auth-art{background:var(--rail);color:var(--rail-text);padding:44px 52px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden}
+.auth-art .wordmark{display:flex;align-items:center;gap:12px;color:var(--rail-strong);font-weight:600;font-size:16px;letter-spacing:-.01em}
+.auth-art .mark{width:34px;height:34px;border-radius:9px;background:var(--rail-accent);color:#062a2e;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600}
+.auth-art h1{font-size:40px;line-height:1.1;font-weight:600;letter-spacing:-.03em;color:var(--rail-strong);max-width:420px}
+.auth-art p{margin-top:14px;font-size:15px;line-height:1.6;max-width:400px;color:var(--rail-text)}
+.keyfig{display:flex;align-items:flex-start;gap:6px;margin-top:44px;font-family:var(--mono);font-size:17px;color:var(--rail-strong);flex-wrap:wrap}
+.keyfig .seg{display:flex;flex-direction:column;gap:8px}
+.keyfig code{font-family:var(--mono);padding:8px 11px;border:1px solid var(--rail-line);border-radius:8px;background:rgba(255,255,255,.04);line-height:1}
+.keyfig .seg:nth-child(1) code{border-color:rgba(79,209,214,.5);color:var(--rail-accent)}
+.keyfig small{font-family:var(--font);font-size:12px;color:var(--rail-text);opacity:.75;padding-left:2px}
+.keyfig i{font-style:normal;padding-top:8px;color:var(--rail-text);opacity:.5}
+.auth-art .art-foot{font-size:12.5px;opacity:.65}
+.auth-form{display:flex;align-items:center;justify-content:center;padding:40px 28px;background:var(--bg);position:relative}
+.auth-card{width:100%;max-width:380px}
+.auth-card h2{font-size:26px;font-weight:600;letter-spacing:-.025em;margin-bottom:6px}
+.auth-card .sub{color:var(--muted);font-size:14px;margin-bottom:26px;line-height:1.55}
+.auth-card .field{margin-bottom:16px}
+.auth-card .btn{width:100%;height:42px;margin-top:6px;font-size:14px}
+.auth-card .err{background:var(--bad-soft);color:var(--bad);border-radius:var(--r2);padding:11px 14px;font-size:13.5px;margin-bottom:18px}
+.auth-card .okm{background:var(--ok-soft);color:var(--ok);border-radius:var(--r2);padding:11px 14px;font-size:13.5px;margin-bottom:18px}
+.auth-theme{position:absolute;top:18px;right:18px}
+.auth-back{display:inline-block;margin-top:18px;color:var(--muted);font-size:13.5px;text-decoration:none}.auth-back:hover{color:var(--ink)}
+.auth-note{margin-top:22px;font-size:12.5px;color:var(--muted-2);line-height:1.55}
+@media(max-width:900px){.auth-shell{grid-template-columns:1fr}.auth-art{display:none}}
+</style>
+</head>
+""")
+_THEME_BTN = '<button class="icon-btn auth-theme" type="button" onclick="toggleTheme()" aria-label="Temayı değiştir"><svg class="i-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="i-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>'
+_AUTH_JS = "<script>function toggleTheme(){var h=document.documentElement,t=h.getAttribute('data-theme')==='dark'?'light':'dark';h.setAttribute('data-theme',t);try{localStorage.setItem('gm-theme',t)}catch(e){}}</script>"
+
+LOGIN_HTML = _AUTH_HEAD.replace("__TITLE__", "Giriş") + """<body class="auth">
+<div class="auth-shell">
+  <section class="auth-art">
+    <div class="wordmark"><span class="mark">GM</span>Gazi Medya</div>
+    <div>
+      <h1>Lisans paneli</h1>
+      <p>Etanom ürünlerinin lisanslarını oluşturun, uzatın ve iptal edin.</p>
+      <div class="keyfig" aria-hidden="true">
+        <div class="seg"><code>ETNTD</code><small>Ürün</small></div><i>-</i>
+        <div class="seg"><code>1A2B3C</code><small>Cihaz</small></div><i>-</i>
+        <div class="seg"><code>ABC123</code><small>Bitiş tarihi</small></div><i>-</i>
+        <div class="seg"><code>9F8E7D6C</code><small>İmza</small></div>
+      </div>
+    </div>
+    <div class="art-foot">Yetkili kullanıcılar içindir. Girişler kayıt altına alınır.</div>
+  </section>
+  <section class="auth-form">
+    """ + _THEME_BTN + """
+    <div class="auth-card">
+      <h2>Giriş yap</h2>
+      <div class="sub">Lisans paneline erişmek için kullanıcı bilgilerinizi girin.</div>
+      {% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
+      <form method="POST">
+        <div class="field"><label for="u">Kullanıcı adı</label><input id="u" name="username" autocomplete="username" required autofocus></div>
+        <div class="field"><label for="p">Şifre</label><input id="p" name="password" type="password" autocomplete="current-password" required></div>
+        <button class="btn btn-main" type="submit">Giriş yap</button>
+      </form>
+    </div>
+  </section>
+</div>
+""" + _AUTH_JS + """
+</body></html>"""
+
+CHANGE_PASS_HTML = _AUTH_HEAD.replace("__TITLE__", "Şifre değiştir") + """<body class="auth">
+<div class="auth-shell" style="grid-template-columns:1fr">
+  <section class="auth-form">
+    """ + _THEME_BTN + """
+    <div class="auth-card">
+      <h2>Şifre değiştir</h2>
+      <div class="sub">Yeni şifre en az 8 karakter olmalı.</div>
+      {% if msg %}<div class="okm" role="status">{{ msg }}</div>{% endif %}
+      {% if err %}<div class="err" role="alert">{{ err }}</div>{% endif %}
+      <form method="POST">
+        <div class="field"><label for="c">Mevcut şifre</label><input id="c" type="password" name="current" autocomplete="current-password" required></div>
+        <div class="field"><label for="n">Yeni şifre</label><input id="n" type="password" name="new_pass" autocomplete="new-password" required minlength="8"></div>
+        <div class="field"><label for="f">Yeni şifre (tekrar)</label><input id="f" type="password" name="confirm" autocomplete="new-password" required></div>
+        <button class="btn btn-main" type="submit">Şifreyi güncelle</button>
+      </form>
+      <a class="auth-back" href="/">Panele dön</a>
+    </div>
+  </section>
+</div>
+""" + _AUTH_JS + """
+</body></html>"""
+
 _PANEL_BASE = PANEL_HTML
 _SHELL_HEAD = _NAV_MACROS + _PANEL_BASE[:_PANEL_BASE.index("<body>")].replace(
     "<title>Gazi Medya Lisans Paneli</title>", "<title>{{ title }} | Gazi Medya Lisans Paneli</title>")
-_SHELL_HEAD = _SHELL_HEAD.replace("</style></head>", "textarea.code{font-family:'Roboto Mono',Consolas,monospace;font-size:12px;min-height:150px}.mini{font-size:12px;color:var(--muted);line-height:1.55;margin-top:6px}</style></head>")
 _SHELL_OPEN = """<body>
 <div class="shell">
+  <div class="scrim" onclick="toggleNav()"></div>
   <aside class="sidebar">
-    <div class="side-brand"><div class="b">GM</div><div><h1>Gazi Medya</h1><small>Lisans Paneli</small></div></div>
+    <div class="side-brand"><div class="b">GM</div><div><h1>Gazi Medya</h1><small>Lisans paneli</small></div></div>
     <div class="side-section">
       <div class="side-label">Ürünler</div>
       {{ nav_products(prod_filter, stats, products) }}
@@ -1855,6 +1647,11 @@ _SHELL_OPEN = """<body>
     <div class="side-foot"><a href="/change-password">Şifre Değiştir</a><a href="/logout">Çıkış Yap</a></div>
   </aside>
   <main class="main">
+    <div class="appbar">
+      <button class="icon-btn menu-btn" type="button" onclick="toggleNav()" aria-label="Menüyü aç"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <div class="crumb">{{ title }}</div>
+      <div class="appbar-r"><button class="icon-btn" type="button" onclick="toggleTheme()" aria-label="Temayı değiştir" title="Açık / koyu tema"><svg class="i-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="i-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button></div>
+    </div>
     {% if db_warn %}<div class="notice er">{{ db_warn }}</div>{% endif %}
 """
 _SHELL_CLOSE = """
@@ -1874,8 +1671,8 @@ AUDIT_HTML = _NAV_MACROS + AUDIT_HTML
 
 PRODUCTS_BODY = """
 <div class="topbar">
-  <div><h2>Ürün Yönetimi</h2><p>Yeni ürünleri kod değiştirmeden buradan ekleyin. Ürün eklenince yan menü, lisans oluşturma listesi ve doğrulama adresi otomatik oluşur.</p></div>
-  <div><button class="btn btn-main" type="button" onclick="openM('yeniUrun')">+ Yeni Ürün Ekle</button></div>
+  <div><h2>Ürünler</h2><p>Yeni ürünleri kod değiştirmeden buradan ekleyin. Ürün eklenince yan menü, lisans oluşturma listesi ve doğrulama adresi otomatik oluşur.</p></div>
+  <div><button class="btn btn-main" type="button" onclick="openM('yeniUrun')">Yeni ürün ekle</button></div>
 </div>
 {% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}
 {% if err %}<div class="notice er">{{ err }}</div>{% endif %}
@@ -1944,8 +1741,8 @@ PRODUCTS_BODY = """
 
 BACKUP_BODY = """
 <div class="topbar">
-  <div><h2>Yedek ve İçe Aktarma</h2><p>Veritabanının tam yedeğini indirin, eski bir yedeği geri yükleyin ya da kaybolan lisansları listeden yeniden oluşturun.</p></div>
-  <div><a class="btn btn-green" href="/backup/download">Yedeği İndir (.db)</a></div>
+  <div><h2>Yedek ve içe aktarma</h2><p>Veritabanının tam yedeğini indirin, eski bir yedeği geri yükleyin ya da kaybolan lisansları listeden yeniden oluşturun.</p></div>
+  <div><a class="btn btn-main" href="/backup/download">Yedeği indir</a></div>
 </div>
 {% if msg %}<div class="notice ok">{{ msg }}</div>{% endif %}
 {% if err %}<div class="notice er">{{ err }}</div>{% endif %}
